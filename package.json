@@ -1,0 +1,31 @@
+{
+  "name": "vault-cortex-ai",
+  "version": "1.0.1",
+  "description": "The intelligent core for your second brain.",
+  "main": "main.js",
+  "files": [
+    "main.js",
+    "manifest.json",
+    "data/*",
+    "icon.png",
+    "styles.css"
+  ],
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "node esbuild.config.mjs production",
+    "start": "serve ."
+  },
+  "dependencies": {
+    "yaml": "^2.3.4",
+    "@google/genai": "^0.14.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "esbuild": "^0.25.12",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "serve": "^14.2.3",
+    "builtin-modules": "^5.0.0"
+  }
+}
