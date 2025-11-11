@@ -306,13 +306,11 @@
  
          try {
              const ai = new GoogleGenAI({apiKey: this.settings.geminiApiKey});
-             const result = await ai.models.embedContent({
-                 model: modelName,
-                 contents: { parts: [{ text: textToSend }] }
-             });
+             const model = ai.getGenerativeModel({ model: modelName });
+             const result = await model.embedContent(textToSend);
              
-             // FIX: Based on the error, the response property from embedContent is `embeddings`.
-             const embedding = result.embeddings?.[0];
+             // FIX: Correctly access the embedding from the response object.
+             const embedding = result.embedding;
              if (embedding?.values) {
                  return embedding.values;
              }
