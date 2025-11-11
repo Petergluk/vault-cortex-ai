@@ -1,5 +1,5 @@
 // vault-ai-toolkit/src/engine.ts
- // v11.0.0 @ 2025-09-21 10:00:00
+ // v11.1.0 @ 2025-09-21 15:00:00
  
  /**
   * @file engine.ts
@@ -7,15 +7,14 @@
   * @module engine
   * 
   * @changelog
-  * - 11.0.0 (2025-09-21): [REFACTOR/UX] Removed the redundant `batchSize` logic, now batching solely based on character count (`maxBatchSizeInChars`). Replaced static `apiDelayMs` with a dynamic delay calculated from a new `requestsPerMinute` (RPM) setting.
-  * - 10.1.0 (2025-09-20): [REFACTOR] Added standard file header and comprehensive JSDoc comments to the main class and its public methods, significantly improving code documentation.
-  * - 10.0.0 (2025-09-20): [REFACTOR] Major refactoring to use the official @google/genai SDK instead of manual fetch calls.
-  * - 9.1.1 (2025-09-19): [FIX] Resolved a type incompatibility for the 'tags' property.
-  * - 9.1.0 (2025-09-19): [IMPROVEMENT] Implemented "Beginning + End" strategy for large text embeddings.
+  * - 11.1.0 (2025-09-21): [REFACTOR] Updated engine to correctly use role-specific generation configs.
+  * - 11.0.0 (2025-09-21): [REFACTOR/UX] Removed `batchSize` logic, now batching solely on character count. Replaced static delay with dynamic RPM-based delay.
+  * - 10.1.0 (2025-09-20): [REFACTOR] Added standard file header and JSDoc comments.
+  * - 10.0.0 (2025-09-20): [REFACTOR] Major refactoring to use the official @google/genai SDK.
   */
  
  import { App, TFile, Notice, stringifyYaml, FrontMatterCache } from 'obsidian';
- import { GoogleGenAI, GenerateContentResponse } from '@google/genai';
+ import { GoogleGenAI, GenerateContentResponse, GenerationConfig } from '@google/genai';
  import { VaultIndexer, FileMetadata } from './indexer';
  import { VaultCortexSettings, GeminiModel, PromptItem, EmbeddingModel } from './settings';
  import { DataManager } from './DataManager';
@@ -127,6 +126,10 @@
          );
  
          const batches = this.createBatches(filesWithContent, this.settings.maxBatchSizeInChars);
+         
+         const configForRole = promptTemplate.id === 'note_synthesizer' 
+             ? this.settings.synthesisGenerationConfig 
+             : this.settings.enrichmentGenerationConfig;
  
          for (const batch of batches) {
              if (this.abortController?.signal.aborted) { new Notice('Обработка прервана.'); break; }
@@ -135,7 +138,7 @@
                  const payload = this.buildPayloadForPrompt(batch, promptTemplate.id);
                  const prompt = this.buildPrompt(payload, promptTemplate);
                  const batchFilePaths = batch.map(item => item.file.path);
-                 const responseText = await this.callGeminiAPI(prompt, modelToUse, batchFilePaths, promptTemplate.id);
+                 const responseText = await this.callGeminiAPI(prompt, modelToUse, batchFilePaths, promptTemplate.id, configForRole);
                  const results = this.parseBatchResponse(responseText);
  
                  if (results.length !== batch.length) {
@@ -234,7 +237,7 @@
          return prompt;
      }
  
- 	private async callGeminiAPI(prompt: string, modelName: GeminiModel | string, batchFilePaths: string[], promptId: string): Promise<string> {
+ 	private async callGeminiAPI(prompt: string, modelName: GeminiModel | string, batchFilePaths: string[], promptId: string, generationConfig: GenerationConfig): Promise<string> {
  		if(!this.settings.geminiApiKey) {
              const msg = 'Ключ Gemini API не установлен в настройках.';
              new Notice(msg, 10000);
@@ -243,15 +246,15 @@
  
          try {
              const ai = new GoogleGenAI({apiKey: this.settings.geminiApiKey});
-             const generationConfig = {
-                 ...this.settings.generationConfig,
+             const finalConfig = {
+                 ...generationConfig,
                  responseMimeType: "application/json",
              };
  
              const response: GenerateContentResponse = await ai.models.generateContent({
                  model: modelName,
                  contents: [{ parts: [{ text: prompt }] }],
-                 config: generationConfig,
+                 config: finalConfig,
              });
  
              const finishReason = response.candidates?.[0]?.finishReason;

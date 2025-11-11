@@ -293,7 +293,9 @@
                      console.warn(`Не удалось создать эмбеддинг для файла: ${file.path}`);
                  }
                  
-                 await new Promise(resolve => setTimeout(resolve, this.settings.apiDelayMs)); 
+                 // FIX: Replaced apiDelayMs with a dynamic delay based on requestsPerMinute.
+                 const delay = (60 * 1000) / this.settings.requestsPerMinute;
+                 await new Promise(resolve => setTimeout(resolve, delay));
  
              } catch (error) {
                  console.error(`Ошибка при пересчете sense_id для файла ${file.path}:`, error);

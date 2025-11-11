@@ -1,5 +1,5 @@
 // vault-ai-toolkit/src/defaults.ts
-// v1.6.0 @ 2025-09-17 21:00:00
+// v1.7.0 @ 2025-09-21 15:00:00
 
 /**
  * @file defaults.ts
@@ -7,14 +7,27 @@
  * @module defaults
  * 
  * @changelog
- * - 1.6.0 (2025-09-17): [AI] Refined the `quality_score` generation logic. Replaced the complex 10-level rubric in the AI prompt with a simple, clear 2-pole instruction (1 vs 10) as suggested by the user. This improves the consistency and reliability of AI-generated quality scores. The score in example #2 was also adjusted to be more realistic.
- * - 1.5.0 (2025-09-17): [CRITICAL FIX] Overhauled the `text_analyzer` prompt to prevent AI "hallucinations" and context bleeding in batch processing.
+ * - 1.7.0 (2025-09-21): [REFACTOR/CONFIG] Re-introduced separate generation configs for enrichment and synthesis. Updated maxOutputTokens default to 65536.
+ * - 1.6.0 (2025-09-17): [AI] Refined the `quality_score` generation logic.
+ * - 1.5.0 (2025-09-17): [CRITICAL FIX] Overhauled the `text_analyzer` prompt.
  * - 1.4.0 (2025-09-17): [AI] Enhanced the `text_analyzer` prompt with "few-shot" examples.
  * - 1.3.0 (2025-09-17): [REFACTOR] Replaced all default taxonomies with a comprehensive, user-provided set.
- * - 1.2.0 (2025-09-15): [REFACTOR] Prompts and taxonomies aligned with the new user-provided ReadMe.md.
  */
 
-import { PromptItem, DictionaryItem } from './settings';
+// FIX: Moved type definitions here from settings.ts to break a circular dependency.
+export interface DictionaryItem {
+    id: string;
+    name: string;
+    description: string;
+}
+
+export interface PromptItem {
+    id: string;
+    name: string;
+    model: string;
+    system_prompt: string;
+    user_prompt_template: string;
+}
 
 export const DEFAULT_PROMPTS: PromptItem[] = [
     {
