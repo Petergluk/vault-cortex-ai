@@ -1,37 +1,55 @@
 // vault-ai-toolkit/src/indexer.ts
-// v1.0.0 @ 2025-09-20 12:00:00
 
-import { Vault, TFile } from 'obsidian';
+import { TFile } from 'obsidian';
 import { DataManager } from './DataManager';
 
+export interface IndexedFile {
+    path: string;
+    mtime: number;
+    metadata?: Record<string, any>; // For AI-generated metadata
+}
+
 export class Indexer {
-    private vault: Vault;
     private dataManager: DataManager;
-    
-    constructor(vault: Vault, dataManager: DataManager) {
-        this.vault = vault;
+    private fileIndex: Map<string, IndexedFile>;
+
+    constructor(dataManager: DataManager) {
         this.dataManager = dataManager;
+        this.fileIndex = new Map();
     }
 
-    async buildIndex() {
-        const files = this.vault.getMarkdownFiles();
+    async buildIndex(): Promise<void> {
+        this.fileIndex.clear();
+        const files = await this.dataManager.getMarkdownFiles();
         for (const file of files) {
-            // In a real scenario, we would check if the file needs re-indexing
-            // based on modification time and last processed time.
-            const metadata = this.dataManager.getMetadata(file.path);
-            if (!metadata) {
-                // new file, add to a queue for processing
+            this.fileIndex.set(file.path, {
+                path: file.path,
+                mtime: file.stat.mtime,
+            });
+        }
+        console.log(`Indexer: Built index with ${this.fileIndex.size} files.`);
+    }
+
+    getFilesNeedingUpdate(files: TFile[]): TFile[] {
+        const toUpdate: TFile[] = [];
+        for (const file of files) {
+            const indexedFile = this.fileIndex.get(file.path);
+            if (!indexedFile || indexedFile.mtime < file.stat.mtime) {
+                toUpdate.push(file);
             }
         }
-        console.log(`Indexer: Found ${files.length} markdown files.`);
+        return toUpdate;
     }
 
-    getUnprocessedFiles(folderPath: string): TFile[] {
-        return this.vault.getMarkdownFiles().filter(file => {
-            if (!file.path.startsWith(folderPath)) return false;
-            const metadata = this.dataManager.getMetadata(file.path);
-            // Simple logic: process if never processed before.
-            return !metadata || !metadata.last_processed;
-        });
+    updateFileMetadata(path: string, metadata: Record<string, any>) {
+        const indexedFile = this.fileIndex.get(path);
+        if (indexedFile) {
+            indexedFile.metadata = metadata;
+            this.fileIndex.set(path, indexedFile);
+        }
+    }
+    
+    getIndexedFile(path: string): IndexedFile | undefined {
+        return this.fileIndex.get(path);
     }
 }

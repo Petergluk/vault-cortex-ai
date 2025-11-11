@@ -1,59 +1,65 @@
 // vault-ai-toolkit/src/main.ts
-// v1.0.0 @ 2025-09-20 12:00:00
 
-import { Plugin } from 'obsidian';
-// FIX: Corrected type name from VaultCortexPluginSettings to VaultCortexSettings.
+import { Plugin, WorkspaceLeaf } from 'obsidian';
 import { VaultCortexSettings, DEFAULT_SETTINGS, VaultCortexSettingTab } from './settings';
-import { DataManager } from './DataManager';
+import { CortexBrowserView, CORTEX_BROWSER_VIEW_TYPE } from './browser';
 import { AIEngine } from './engine';
-import { Indexer } from './indexer';
-import { ExactDeduplicator } from './deduplicator';
-import { NoteSynthesizer } from './synthesizer';
+import { DataManager } from './DataManager';
 
-export default class VaultCortexPlugin extends Plugin {
-    // FIX: Corrected type name from VaultCortexPluginSettings to VaultCortexSettings.
+export default class VaultCortex extends Plugin {
     settings: VaultCortexSettings;
-    dataManager: DataManager;
     aiEngine: AIEngine;
-    indexer: Indexer;
-    deduplicator: ExactDeduplicator;
-    synthesizer: NoteSynthesizer;
+    dataManager: DataManager;
 
     async onload() {
+        console.log('Loading Vault Cortex AI Plugin...');
+
         await this.loadSettings();
 
-        this.dataManager = new DataManager(this.app.vault, this.settings);
-        this.aiEngine = new AIEngine(this.settings);
-        this.indexer = new Indexer(this.app.vault, this.dataManager);
-        this.deduplicator = new ExactDeduplicator(this.app);
-        this.synthesizer = new NoteSynthesizer(this.app, this.aiEngine);
+        this.registerView(
+            CORTEX_BROWSER_VIEW_TYPE,
+            (leaf) => new CortexBrowserView(leaf)
+        );
 
         this.addSettingTab(new VaultCortexSettingTab(this.app, this));
 
+        // Initialize components
+        try {
+            this.dataManager = new DataManager(this.app.vault);
+            this.aiEngine = new AIEngine(this.settings);
+        } catch (e) {
+            console.error("Failed to initialize Vault Cortex components", e);
+            // In a real plugin, we would show a notice to the user.
+            return;
+        }
+
         this.addCommand({
-            id: 'run-text-analyzer',
-            name: 'Analyze text properties for notes in folder',
+            id: 'cortex-analyze-current-note',
+            name: 'Cortex: Analyze Current Note',
             callback: () => {
-                // Command logic will go here
-                console.log('Running text analyzer...');
+                console.log('Analyze command triggered!');
             }
         });
         
         this.addCommand({
-            id: 'find-exact-duplicates',
-            name: 'Find exact duplicate notes in folder',
+            id: 'cortex-open-browser',
+            name: 'Cortex: Open Browser',
             callback: () => {
-                // This would open a modal to select a folder
-                // For now, we'll just scan the whole vault.
-                this.deduplicator.findAndRemoveDuplicates('/');
+                this.activateView();
             }
         });
 
-        console.log('Vault Cortex AI plugin loaded.');
+        const ribbonIconEl = this.addRibbonIcon('brain-circuit', 'Vault Cortex AI', (evt: MouseEvent) => {
+            this.activateView();
+        });
+        ribbonIconEl.addClass('vault-cortex-ribbon-class');
+
+        console.log('Vault Cortex AI Plugin loaded.');
     }
 
     onunload() {
-        console.log('Vault Cortex AI plugin unloaded.');
+        console.log('Unloading Vault Cortex AI Plugin.');
+        this.app.workspace.detachLeavesOfType(CORTEX_BROWSER_VIEW_TYPE);
     }
 
     async loadSettings() {
@@ -62,9 +68,18 @@ export default class VaultCortexPlugin extends Plugin {
 
     async saveSettings() {
         await this.saveData(this.settings);
-        // Re-initialize AI engine if API key changes
-        if (this.aiEngine) {
-            this.aiEngine.updateSettings(this.settings);
-        }
+    }
+
+    async activateView() {
+        this.app.workspace.detachLeavesOfType(CORTEX_BROWSER_VIEW_TYPE);
+
+        await this.app.workspace.getRightLeaf(false).setViewState({
+            type: CORTEX_BROWSER_VIEW_TYPE,
+            active: true,
+        });
+
+        this.app.workspace.revealLeaf(
+            this.app.workspace.getLeavesOfType(CORTEX_BROWSER_VIEW_TYPE)[0]
+        );
     }
 }

@@ -1,70 +1,62 @@
 // vault-ai-toolkit/src/engine.ts
-// v1.0.0 @ 2025-09-20 12:00:00
-
-// FIX: Added necessary imports for Google GenAI SDK and types.
-import { GoogleGenAI, GenerateContentResponse, GenerateContentParameters } from "@google/genai";
-// FIX: Corrected type name from VaultCortexPluginSettings to VaultCortexSettings.
-import { VaultCortexSettings } from './settings';
-import { Notice } from 'obsidian';
+import { GoogleGenAI, GenerateContentResponse } from "@google/genai";
+import { VaultCortexSettings, PromptItem } from './settings';
 
 export class AIEngine {
-    // FIX: Corrected type name from VaultCortexPluginSettings to VaultCortexSettings.
-    settings: VaultCortexSettings;
-    private ai: GoogleGenAI | null = null;
+    private ai: GoogleGenAI;
+    private settings: VaultCortexSettings;
 
     constructor(settings: VaultCortexSettings) {
-        this.settings = settings;
-        this.initialize();
-    }
-    
-    private initialize() {
-        // FIX: Use the correct settings property `geminiApiKey` instead of `apiKey`.
-        if (this.settings.geminiApiKey) {
-            // FIX: Always use new GoogleGenAI({apiKey: ...})
-            this.ai = new GoogleGenAI({ apiKey: this.settings.geminiApiKey });
-        } else {
-            this.ai = null;
+        // FIX: As per guidelines, API_KEY must come from process.env
+        if (!process.env.API_KEY) {
+            console.error("API_KEY environment variable not set.");
+            throw new Error("API_KEY environment variable not set. The plugin cannot function.");
         }
+        this.ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+        this.settings = settings;
     }
 
-    updateSettings(newSettings: VaultCortexSettings) {
-        this.settings = newSettings;
-        this.initialize();
+    private getModelForPrompt(prompt: PromptItem): string {
+        if (prompt.model) {
+            return prompt.model;
+        }
+        // Fallback to role-based model from settings
+        if (prompt.id.includes('synthesizer')) {
+            return this.settings.modelRoles.synthesis;
+        }
+        return this.settings.modelRoles.enrichment;
     }
 
-    isReady(): boolean {
-        return this.ai !== null;
-    }
-
-    async generate(contents: string, modelName: string, systemInstruction?: string): Promise<string> {
-        if (!this.isReady() || !this.ai) {
-            new Notice('AI Engine not initialized. Please set your API key in settings.');
-            throw new Error('API key not set.');
+    async generate(prompt: PromptItem, context: Record<string, string>): Promise<string> {
+        const modelName = this.getModelForPrompt(prompt);
+        if (!modelName) {
+            throw new Error(`No model specified for prompt "${prompt.name}" and no default role model found.`);
+        }
+        
+        let userPrompt = prompt.user_prompt_template;
+        for (const key in context) {
+            userPrompt = userPrompt.replace(new RegExp(`{${key}}`, 'g'), context[key]);
         }
 
         try {
-            const request: GenerateContentParameters = {
+            // FIX: Use ai.models.generateContent and correct payload structure
+            const response: GenerateContentResponse = await this.ai.models.generateContent({
                 model: modelName,
-                contents: contents,
-            };
-
-            if (systemInstruction) {
-                request.config = { systemInstruction: systemInstruction };
-            }
-
-            // FIX: Use ai.models.generateContent
-            const response: GenerateContentResponse = await this.ai.models.generateContent(request);
-
-            // FIX: Use response.text to get the text output.
+                contents: userPrompt,
+                config: {
+                    systemInstruction: prompt.system_prompt,
+                }
+            });
+            
+            // FIX: Access response text directly from response.text property
             const text = response.text;
-            if (text) {
-                return text;
-            } else {
-                throw new Error('Empty response from AI.');
+            if (!text) {
+                throw new Error("Received empty response from AI.");
             }
+            return text;
+
         } catch (error) {
-            console.error('Error calling Gemini API:', error);
-            new Notice(`Gemini API Error: ${error.message}`);
+            console.error("Error generating content with Gemini API:", error);
             throw error;
         }
     }

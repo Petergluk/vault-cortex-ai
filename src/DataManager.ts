@@ -1,55 +1,67 @@
 // vault-ai-toolkit/src/DataManager.ts
-// v1.0.0 @ 2025-09-20 12:00:00
 
-import { Vault } from 'obsidian';
-// FIX: Corrected type name from VaultCortexPluginSettings to VaultCortexSettings.
-import { VaultCortexSettings } from './settings';
+import { TFile, Vault, TFolder } from 'obsidian';
 
-export interface NoteMetadata {
+export interface FileData {
     path: string;
-    tags?: string[];
-    project?: string | null;
-    content_type?: string;
-    status?: string;
-    quality_score?: number;
-    summary?: string;
-    hash?: string;
-    last_processed?: number;
+    content: string;
+    stat: {
+        mtime: number;
+        ctime: number;
+        size: number;
+    };
 }
 
 export class DataManager {
     private vault: Vault;
-    // FIX: Corrected type name from VaultCortexPluginSettings to VaultCortexSettings.
-    private settings: VaultCortexSettings;
-    private metadataCache: Map<string, NoteMetadata> = new Map();
-    
-    // In a real plugin, this would load/save from a file.
-    private dataPath = '.obsidian/plugins/vault-cortex-ai/data.json';
 
-    constructor(vault: Vault, settings: VaultCortexSettings) {
+    constructor(vault: Vault) {
         this.vault = vault;
-        this.settings = settings;
-        this.loadMetadata();
     }
 
-    async loadMetadata() {
-        // In a real plugin, load from this.dataPath
-        // For now, we'll start with an empty cache.
-        console.log("DataManager: Metadata cache initialized.");
+    async getMarkdownFiles(): Promise<TFile[]> {
+        return this.vault.getMarkdownFiles();
     }
 
-    async saveMetadata() {
-        // In a real plugin, save to this.dataPath
-        console.log("DataManager: Metadata saved.");
-    }
-
-    getMetadata(filePath: string): NoteMetadata | undefined {
-        return this.metadataCache.get(filePath);
+    async readFile(file: TFile): Promise<FileData> {
+        const content = await this.vault.cachedRead(file);
+        return {
+            path: file.path,
+            content: content,
+            stat: file.stat,
+        };
     }
     
-    updateMetadata(filePath: string, data: Partial<NoteMetadata>) {
-        const existing = this.metadataCache.get(filePath) || { path: filePath };
-        const updated = { ...existing, ...data, last_processed: Date.now() };
-        this.metadataCache.set(filePath, updated as NoteMetadata);
+    async getFileContent(path: string): Promise<string | null> {
+        const file = this.vault.getAbstractFileByPath(path);
+        if (file instanceof TFile) {
+            return this.vault.cachedRead(file);
+        }
+        return null;
+    }
+    
+    async updateFile(path: string, newContent: string): Promise<void> {
+         const file = this.vault.getAbstractFileByPath(path);
+         if (file instanceof TFile) {
+            await this.vault.modify(file, newContent);
+         }
+    }
+    
+    async createFile(path: string, content: string): Promise<TFile> {
+        return this.vault.create(path, content);
+    }
+
+    getFolderStructure(): string {
+        const folders: string[] = [];
+        const traverse = (folder: TFolder) => {
+            folders.push(folder.path);
+            for (const child of folder.children) {
+                if (child instanceof TFolder) {
+                    traverse(child);
+                }
+            }
+        };
+        traverse(this.vault.getRoot());
+        return folders.join('\n');
     }
 }
