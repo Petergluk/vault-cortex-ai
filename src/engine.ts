@@ -1,5 +1,5 @@
 // vault-ai-toolkit/src/engine.ts
- // v10.1.0 @ 2025-09-20 12:00:00
+ // v11.0.0 @ 2025-09-21 10:00:00
  
  /**
   * @file engine.ts
@@ -7,6 +7,7 @@
   * @module engine
   * 
   * @changelog
+  * - 11.0.0 (2025-09-21): [REFACTOR/UX] Removed the redundant `batchSize` logic, now batching solely based on character count (`maxBatchSizeInChars`). Replaced static `apiDelayMs` with a dynamic delay calculated from a new `requestsPerMinute` (RPM) setting.
   * - 10.1.0 (2025-09-20): [REFACTOR] Added standard file header and comprehensive JSDoc comments to the main class and its public methods, significantly improving code documentation.
   * - 10.0.0 (2025-09-20): [REFACTOR] Major refactoring to use the official @google/genai SDK instead of manual fetch calls.
   * - 9.1.1 (2025-09-19): [FIX] Resolved a type incompatibility for the 'tags' property.
@@ -125,7 +126,7 @@
              }))
          );
  
-         const batches = this.createBatches(filesWithContent, this.settings.batchSize, this.settings.maxBatchSizeInChars);
+         const batches = this.createBatches(filesWithContent, this.settings.maxBatchSizeInChars);
  
          for (const batch of batches) {
              if (this.abortController?.signal.aborted) { new Notice('Обработка прервана.'); break; }
@@ -167,7 +168,8 @@
                      }
                  }
                  new Notice(`Обработано ${processedCount} / ${files.length} файлов...`);
-                 await this.sleep(this.settings.apiDelayMs);
+                 const delay = (60 * 1000) / this.settings.requestsPerMinute;
+                 await this.sleep(delay);
              } catch (batchError) {
                  console.error('Ошибка при обработке пакета:', batchError);
                  const errorMessage = (batchError as Error).message || String(batchError);
@@ -453,7 +455,7 @@
  		});
  	}
      
-     private createBatches(items: FileWithContent[], maxCount: number, maxSizeInChars: number): FileWithContent[][] {
+     private createBatches(items: FileWithContent[], maxSizeInChars: number): FileWithContent[][] {
          const batches: FileWithContent[][] = [];
          if (items.length === 0) return batches;
  
@@ -463,7 +465,7 @@
          for (const item of items) {
              const itemSize = item.content.length;
  
-             if (currentBatch.length > 0 && (currentBatch.length >= maxCount || currentBatchSize + itemSize > maxSizeInChars)) {
+             if (currentBatch.length > 0 && (currentBatchSize + itemSize > maxSizeInChars)) {
                  batches.push(currentBatch);
                  currentBatch = [];
                  currentBatchSize = 0;
