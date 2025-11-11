@@ -308,11 +308,12 @@
              const ai = new GoogleGenAI({apiKey: this.settings.geminiApiKey});
              const result = await ai.models.embedContent({
                  model: modelName,
-                 contents: { parts: [{ text: textToSend }] }
+                 // FIX: The correct parameter name is `content`, not `contents`.
+                 content: { parts: [{ text: textToSend }] }
              });
              
-             // FIX: Based on the error, the response property from embedContent is `embeddings`.
-             const embedding = result.embeddings?.[0];
+             // FIX: The `embedContent` response object has an `embedding` property, not `embeddings`.
+             const embedding = result.embedding;
              if (embedding?.values) {
                  return embedding.values;
              }
