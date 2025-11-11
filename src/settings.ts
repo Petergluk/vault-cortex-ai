@@ -1,7 +1,7 @@
 // vault-ai-toolkit/src/settings.ts
 
-import { App, PluginSettingTab, Setting } from 'obsidian';
-import VaultCortex from './main';
+import { App, Plugin, PluginSettingTab, Setting } from 'obsidian';
+// import VaultCortex from './main'; // REMOVED to break circular dependency
 import { DEFAULT_PROMPTS, DEFAULT_CONTENT_TYPES, DEFAULT_STATUSES, DEFAULT_PROJECTS } from './defaults';
 
 // Structure for a single dictionary item (e.g., content type, status, project)
@@ -53,11 +53,19 @@ export const DEFAULT_SETTINGS: VaultCortexSettings = {
     coreTags: 'осознанность, тело, внимание, дыхание, практика, философия, психология, смысл, поток, терапия',
 };
 
+// FIX: Define an interface for the plugin to avoid circular dependencies.
+// This ensures that the plugin object has the necessary 'settings' and 'saveSettings' properties.
+interface VaultCortexPlugin extends Plugin {
+    settings: VaultCortexSettings;
+    saveSettings(): Promise<void>;
+}
+
 // The settings tab for the plugin UI in Obsidian's settings
 export class VaultCortexSettingTab extends PluginSettingTab {
-    plugin: VaultCortex;
+    // FIX: Use the specific plugin interface to correctly type the plugin property.
+    plugin: VaultCortexPlugin;
 
-    constructor(app: App, plugin: VaultCortex) {
+    constructor(app: App, plugin: VaultCortexPlugin) {
         super(app, plugin);
         this.plugin = plugin;
     }
