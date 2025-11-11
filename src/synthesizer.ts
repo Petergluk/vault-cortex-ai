@@ -35,7 +35,7 @@ export class NoteSynthesizer {
                 .replace('{count}', files.length.toString())
                 .replace('{texts}', texts);
 
-            const model = this.aiEngine.settings.synthesisModel;
+            const model = this.aiEngine.settings.modelRoles.synthesis;
             
             const synthesizedContent = await this.aiEngine.generate(
                 userPrompt,

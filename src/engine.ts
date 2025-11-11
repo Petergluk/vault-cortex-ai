@@ -3,28 +3,31 @@
 
 // FIX: Added necessary imports for Google GenAI SDK and types.
 import { GoogleGenAI, GenerateContentResponse, GenerateContentParameters } from "@google/genai";
-import { VaultCortexPluginSettings } from './settings';
+// FIX: Corrected type name from VaultCortexPluginSettings to VaultCortexSettings.
+import { VaultCortexSettings } from './settings';
 import { Notice } from 'obsidian';
 
 export class AIEngine {
-    settings: VaultCortexPluginSettings;
+    // FIX: Corrected type name from VaultCortexPluginSettings to VaultCortexSettings.
+    settings: VaultCortexSettings;
     private ai: GoogleGenAI | null = null;
 
-    constructor(settings: VaultCortexPluginSettings) {
+    constructor(settings: VaultCortexSettings) {
         this.settings = settings;
         this.initialize();
     }
     
     private initialize() {
-        if (this.settings.apiKey) {
+        // FIX: Use the correct settings property `geminiApiKey` instead of `apiKey`.
+        if (this.settings.geminiApiKey) {
             // FIX: Always use new GoogleGenAI({apiKey: ...})
-            this.ai = new GoogleGenAI({ apiKey: this.settings.apiKey });
+            this.ai = new GoogleGenAI({ apiKey: this.settings.geminiApiKey });
         } else {
             this.ai = null;
         }
     }
 
-    updateSettings(newSettings: VaultCortexPluginSettings) {
+    updateSettings(newSettings: VaultCortexSettings) {
         this.settings = newSettings;
         this.initialize();
     }

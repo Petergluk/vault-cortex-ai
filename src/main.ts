@@ -2,7 +2,8 @@
 // v1.0.0 @ 2025-09-20 12:00:00
 
 import { Plugin } from 'obsidian';
-import { VaultCortexPluginSettings, DEFAULT_SETTINGS, VaultCortexSettingTab } from './settings';
+// FIX: Corrected type name from VaultCortexPluginSettings to VaultCortexSettings.
+import { VaultCortexSettings, DEFAULT_SETTINGS, VaultCortexSettingTab } from './settings';
 import { DataManager } from './DataManager';
 import { AIEngine } from './engine';
 import { Indexer } from './indexer';
@@ -10,7 +11,8 @@ import { ExactDeduplicator } from './deduplicator';
 import { NoteSynthesizer } from './synthesizer';
 
 export default class VaultCortexPlugin extends Plugin {
-    settings: VaultCortexPluginSettings;
+    // FIX: Corrected type name from VaultCortexPluginSettings to VaultCortexSettings.
+    settings: VaultCortexSettings;
     dataManager: DataManager;
     aiEngine: AIEngine;
     indexer: Indexer;

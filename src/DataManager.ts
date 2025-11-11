@@ -2,7 +2,8 @@
 // v1.0.0 @ 2025-09-20 12:00:00
 
 import { Vault } from 'obsidian';
-import { VaultCortexPluginSettings } from './settings';
+// FIX: Corrected type name from VaultCortexPluginSettings to VaultCortexSettings.
+import { VaultCortexSettings } from './settings';
 
 export interface NoteMetadata {
     path: string;
@@ -18,13 +19,14 @@ export interface NoteMetadata {
 
 export class DataManager {
     private vault: Vault;
-    private settings: VaultCortexPluginSettings;
+    // FIX: Corrected type name from VaultCortexPluginSettings to VaultCortexSettings.
+    private settings: VaultCortexSettings;
     private metadataCache: Map<string, NoteMetadata> = new Map();
     
     // In a real plugin, this would load/save from a file.
     private dataPath = '.obsidian/plugins/vault-cortex-ai/data.json';
 
-    constructor(vault: Vault, settings: VaultCortexPluginSettings) {
+    constructor(vault: Vault, settings: VaultCortexSettings) {
         this.vault = vault;
         this.settings = settings;
         this.loadMetadata();
