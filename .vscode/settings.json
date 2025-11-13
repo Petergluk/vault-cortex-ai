@@ -1,0 +1,7 @@
+{
+    "projectExporter.customExclusions": [
+        "**/temp/**",
+        "**/.git/**",
+        "**/.vscode/**",
+    ]
+}
