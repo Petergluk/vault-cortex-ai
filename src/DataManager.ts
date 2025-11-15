@@ -1,5 +1,5 @@
-// vault-ai-toolkit/src/DataManager.ts
-// v2.3.0 @ 2025-09-20 12:00:00
+// vault-cortex-ai/src/DataManager.ts
+// v2.5.0 @ 2025-11-14 20:10:00
 
 /**
  * @file DataManager.ts
@@ -7,13 +7,14 @@
  * @module DataManager
  * 
  * @changelog
+ * - 2.5.0 (2025-11-14): [FIX] Updated `getQualityScaleCriteria` to format the `DictionaryItem[]` array into a YAML string for AI consumption, aligning with the new data structure.
+ * - 2.4.0 (2025-11-14): [REFACTOR] Removed `getCoreTags`. Changed dictionary getters to return formatted strings with descriptions for better AI context.
  * - 2.3.0 (2025-09-20): [REFACTOR] Added standard file header and JSDoc comments for enhanced code clarity and maintainability.
- * - 2.2.0 (2025-09-15): [FEATURE] Added `getProjectsList` to support the new 'Project' taxonomy.
- * - 2.1.0 (2025-09-12): Добавлены геттеры для `qualityScale` и `rubricator`.
  */
 
 import { App } from 'obsidian';
-import { VaultCortexSettings, PromptItem } from './settings';
+import { VaultCortexSettings } from './settings';
+import { PromptItem, DictionaryItem } from './defaults';
 
 /**
  * @class DataManager
@@ -32,29 +33,48 @@ export class DataManager {
     }
 
     /**
-     * @returns A list of content type IDs.
+     * Formats a dictionary into a string of "id: description".
+     * @param items The dictionary items to format.
+     * @returns A string with each item on a new line.
      */
-    public getContentTypesList(): string[] { return this.settings.contentTypes.map(item => item.id); }
+    private getFormattedDictionary(items: DictionaryItem[]): string {
+        return items.map(item => `${item.id}: ${item.description}`).join('\n');
+    }
 
     /**
-     * @returns A list of status IDs.
+     * @returns A formatted string of content types with their descriptions.
+     * @example "essay: An author's text...\narticle: A complete, structured text..."
      */
-    public getStatusesList(): string[] { return this.settings.statuses.map(item => item.id); }
+    public getFormattedContentTypes(): string {
+        return this.getFormattedDictionary(this.settings.contentTypes);
+    }
 
     /**
-     * @returns A list of project IDs.
+     * @returns A formatted string of statuses with their descriptions.
      */
-    public getProjectsList(): string[] { return this.settings.projects.map(item => item.id); }
+    public getFormattedStatuses(): string {
+        return this.getFormattedDictionary(this.settings.statuses);
+    }
+
+    /**
+     * @returns A formatted string of projects with their descriptions.
+     */
+    public getFormattedProjects(): string {
+        return this.getFormattedDictionary(this.settings.projects);
+    }
     
     /**
-     * @returns The core tags as a single comma-separated string.
+     * @returns The quality scale criteria as a YAML string, formatted for AI consumption.
      */
-    public getCoreTags(): string { return this.settings.coreTags; }
-
-    /**
-     * @returns The quality scale criteria as a YAML string.
-     */
-    public getQualityScaleCriteria(): string { return this.settings.qualityScale; }
+    public getQualityScaleCriteria(): string {
+        let yamlString = 'levels:\n';
+        this.settings.qualityScale.forEach(item => {
+            yamlString += `  ${item.id}:\n`;
+            yamlString += `    level_name: "${item.name}"\n`;
+            yamlString += `    description: "${item.description}"\n`;
+        });
+        return yamlString;
+    }
     
     /**
      * @returns The rubricator structure object.

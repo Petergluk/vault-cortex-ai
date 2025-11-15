@@ -1,5 +1,5 @@
-// vault-ai-toolkit/src/synthesizer.ts
-// v2.3.0 @ 2025-09-20 12:00:00
+// vault-cortex-ai/src/synthesizer.ts
+// v2.3.1 @ 2025-11-14 20:30:00
 
 /**
  * @file synthesizer.ts
@@ -7,9 +7,8 @@
  * @module synthesizer
  * 
  * @changelog
+ * - 2.3.1 (2025-11-14): [CLEANUP] Corrected file header path to match project name.
  * - 2.3.0 (2025-09-20): [REFACTOR] Added standard file header and JSDoc comments for clarity and maintainability.
- * - 2.2.0 (2025-09-15): [AUDIT] Restored call to indexer.findDuplicateGroups and removed incorrect delete logic.
- * - 2.1.0 (2025-09-12): Реализована логика "Удалить дубликаты" (позже удалена).
  */
 
 import { App, TFile, Notice } from 'obsidian';

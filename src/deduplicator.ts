@@ -1,5 +1,5 @@
-// vault-ai-toolkit/src/deduplicator.ts
-// v1.4.0 @ 2025-09-20 12:00:00
+// vault-cortex-ai/src/deduplicator.ts
+// v1.4.1 @ 2025-11-14 20:30:00
 
 /**
  * @file deduplicator.ts
@@ -7,8 +7,8 @@
  * @module deduplicator
  * 
  * @changelog
+ * - 1.4.1 (2025-11-14): [CLEANUP] Corrected file header path to match project name.
  * - 1.4.0 (2025-09-20): [REFACTOR] Added standard file header and JSDoc comments for clarity and maintainability.
- * - 1.3.5 (2025-09-19): [FIX] Correctly reference and update the 'Apply' button in the Duplicate Manager modal.
  */
 
 import { App, TFile, Notice, Modal, Setting, ButtonComponent } from 'obsidian';

@@ -1,5 +1,5 @@
-// vault-ai-toolkit/src/browser.ts
- // v8.6.0 @ 2025-09-20 12:00:00
+// vault-cortex-ai/src/browser.ts
+// v8.7.0 @ 2025-11-15 07:15:00
  
  /**
   * @file browser.ts
@@ -7,9 +7,9 @@
   * @module browser
   * 
   * @changelog
+  * - 8.7.0 (2025-11-15): [STABILITY] Implemented a cache eviction policy for the expanded content in feed view to prevent excessive memory usage during long sessions.
   * - 8.6.0 (2025-09-20): [UX/REFACTOR] Replaced the native `prompt()` for quality score editing with a custom, user-friendly `QualityScoreEditModal`. Added comprehensive JSDoc comments to all classes and methods.
   * - 8.5.1 (2025-09-19): [FIX] Replaced deprecated `requestLayoutUpdate` with `trigger('layout-change')` for UI updates.
-  * - 8.5.0 (2025-09-19): [FEATURE] Implemented Shift-selection for checkboxes.
   */
  
  import { App, ItemView, TFile, WorkspaceLeaf, Notice, Setting, debounce, Modal, MarkdownRenderer, SliderComponent } from 'obsidian';
@@ -378,6 +378,7 @@
      private expandedContentCache: Map<string, string> = new Map();
      private currentPage: number = 1;
      private lastClickedFile: string | null = null;
+     private readonly EXPANDED_CONTENT_CACHE_LIMIT = 20;
  
      constructor(leaf: WorkspaceLeaf, settings: VaultCortexSettings, indexer: VaultIndexer, engine: AIEnrichmentEngine) {
          super(leaf);
@@ -600,6 +601,13 @@
                      const tFile = this.app.vault.getAbstractFileByPath(file.path);
                      if (tFile instanceof TFile) {
                          content = await this.app.vault.read(tFile);
+                         
+                         if (this.expandedContentCache.size >= this.EXPANDED_CONTENT_CACHE_LIMIT) {
+                             const oldestKey = this.expandedContentCache.keys().next().value;
+                             if (oldestKey) {
+                                 this.expandedContentCache.delete(oldestKey);
+                             }
+                         }
                          this.expandedContentCache.set(file.path, content);
                      } else {
                          content = 'Не удалось загрузить содержимое файла.';

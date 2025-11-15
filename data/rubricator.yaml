@@ -1,26 +1,25 @@
-# vault-cortex-ai/data/rubricator.yaml
-# Version: 1.0.0
-# Generated: 2025-09-12
+// vault-cortex-ai/data/rubricator.yaml
+// v1.1.0 @ 2025-11-14 22:15:00
+/**
+ * @description Default folder structure for import into the category manager.
+ * @changelog
+ * - 1.1.0 (2025-11-14): [UX] Removed the `icon` property from the default structure as this feature is being deprecated in the UI.
+ */
 # FULL FILE EMITTED: YES
 
-# Дефолтная структура папок для импорта в менеджер категорий
-# Пользователь может импортировать эту структуру и затем настроить под себя
-
 name: "Мой Архив Знаний"
-version: "1.0.0"
+version: "1.1.0"
 description: "Универсальная структура для организации текстовых материалов"
 
 structure:
   - folder: "00_INBOX"
     description: "Входящие материалы для обработки"
-    icon: "📥"
     auto_rules:
       - "Все новые файлы попадают сюда по умолчанию"
       - "Требует регулярной обработки (раз в неделю)"
     
   - folder: "01_LABORATORIUM"
     description: "Рабочая мастерская - тексты в процессе"
-    icon: "⚗️"
     subfolders:
       - folder: "Черновики"
         description: "Необработанные тексты и наброски"
@@ -31,11 +30,9 @@ structure:
         
   - folder: "02_BIBLIOTHECA"
     description: "Библиотека готовых знаний"
-    icon: "📚"
     subfolders:
       - folder: "1_SPIRITUS_Дух"
         description: "Концепции, смыслы, мировоззрение"
-        icon: "✨"
         subfolders:
           - folder: "THEORIA"
             description: "Теоретические концепции"
@@ -52,7 +49,6 @@ structure:
               
       - folder: "2_ANIMA_Душа"
         description: "Эмоции, переживания, отношения"
-        icon: "💗"
         subfolders:
           - folder: "THEORIA"
             description: "Природа эмоций и отношений"
@@ -68,7 +64,6 @@ structure:
               
       - folder: "3_CORPUS_Тело"
         description: "Ощущения, движение, воплощение"
-        icon: "🤸"
         subfolders:
           - folder: "THEORIA"
             description: "Философия телесности"
@@ -84,7 +79,6 @@ structure:
               
   - folder: "03_PROJECTS"
     description: "Активные проекты"
-    icon: "🚀"
     subfolders:
       - folder: "Проект_Шаблон"
         description: "Пример структуры проекта"
@@ -96,7 +90,6 @@ structure:
           
   - folder: "04_AREAS"
     description: "Сферы жизни"
-    icon: "🌍"
     subfolders:
       - folder: "Личное"
         subfolders:
@@ -121,7 +114,6 @@ structure:
           
   - folder: "05_RESOURCES"
     description: "Внешние ресурсы"
-    icon: "📦"
     subfolders:
       - folder: "Книги_Конспекты"
       - folder: "Статьи_Исследования"
@@ -131,7 +123,6 @@ structure:
       
   - folder: "06_ARCHIVE"
     description: "Архив завершенного"
-    icon: "🗄️"
     subfolders:
       - folder: "Завершенные_Проекты"
       - folder: "Старые_Материалы"

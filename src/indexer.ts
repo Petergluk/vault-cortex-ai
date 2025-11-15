@@ -1,5 +1,5 @@
-// vault-ai-toolkit/src/indexer.ts
- // v2.8.0 @ 2025-09-20 12:00:00
+// vault-cortex-ai/src/indexer.ts
+// v2.9.0 @ 2025-11-15 07:15:00
  
  /**
   * @file indexer.ts
@@ -7,13 +7,14 @@
   * @module indexer
   * 
   * @changelog
+  * - 2.9.0 (2025-11-15): [RELIABILITY] Added `updateSingleFileIndex` for efficient, real-time index updates in response to file metadata changes, preventing data desynchronization.
+  * - 2.8.1 (2025-11-14): [CLEANUP] Corrected file header path to match project name.
   * - 2.8.0 (2025-09-20): [REFACTOR] Added standard file header and comprehensive JSDoc comments to the main class, its methods, and exported interfaces.
-  * - 2.7.0 (2025-09-18): [FEATURE] Implemented handling for large semantic embedding vectors.
-  * - 2.6.0 (2025-09-17): [FEATURE] Added `extractPlainSenseId` helper method.
   */
  
  import { App, TFile, Notice, CachedMetadata } from 'obsidian';
  import { VaultCortexSettings } from './settings';
+ import { DictionaryItem } from './defaults';
  
  /**
   * @interface FileMetadata
@@ -192,6 +193,40 @@
  		this.index.stats = this.calculateStats(this.index.files);
  		await this.saveIndex();
  	}
+ 
+     /**
+      * Efficiently updates the index for a single file. Triggered on metadata change.
+      * @param file The `TFile` that has been modified.
+      */
+     async updateSingleFileIndex(file: TFile): Promise<void> {
+         if (!this.index) await this.loadIndex();
+         if (!this.index) {
+             console.error('[Indexer] Не удалось загрузить индекс для обновления.');
+             return;
+         }
+ 
+         const fileIndex = this.index.files.findIndex(f => f.path === file.path);
+ 
+         if (this.shouldSkipFile(file)) {
+             if (fileIndex !== -1) {
+                 this.index.files.splice(fileIndex, 1); // Remove if it's now excluded
+             }
+         } else {
+             const newIndexedData = await this.indexFile(file);
+             if (newIndexedData) {
+                 if (fileIndex !== -1) {
+                     this.index.files[fileIndex] = newIndexedData; // Update existing
+                 } else {
+                     this.index.files.push(newIndexedData); // Add new
+                 }
+             } else if (fileIndex !== -1) {
+                 this.index.files.splice(fileIndex, 1); // Remove if indexing failed (e.g., YAML error)
+             }
+         }
+ 
+         this.index.stats = this.calculateStats(this.index.files);
+         await this.saveIndex();
+     }
  
      /**
       * Finds files semantically similar to a given sense_id by comparing embedding vectors.

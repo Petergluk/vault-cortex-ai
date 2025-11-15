@@ -1,0 +1,11 @@
+{
+	"id": "vault-cortex-ai",
+	"name": "Vault Cortex AI",
+	"version": "5.9.2",
+	"minAppVersion": "1.0.0",
+	"description": "The intelligent core for your second brain.",
+	"author": "Peter Gluk & AI Architect",
+	"authorUrl": "",
+	"fundingUrl": "",
+	"isDesktopOnly": false
+}
