@@ -15,7 +15,8 @@
   },
   "dependencies": {
     "yaml": "^2.3.4",
-    "@google/genai": "^0.14.1"
+    "@google/genai": "^0.14.1",
+    "ml-kmeans": "^5.0.0" 
   },
   "devDependencies": {
     "esbuild": "^0.25.12",

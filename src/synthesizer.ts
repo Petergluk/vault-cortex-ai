@@ -1,19 +1,23 @@
 // vault-cortex-ai/src/synthesizer.ts
-// v2.3.1 @ 2025-11-14 20:30:00
+// v3.1.1 @ 2025-11-16 07:55:00
 
 /**
  * @file synthesizer.ts
- * @description Реализует логику поиска семантически похожих заметок, создания интерактивных отчетов и (в будущем) их синтеза.
+ * @description Реализует логику поиска семантически похожих заметок, создания интерактивных отчетов и синтеза выбранных заметок в мастер-документ (AI Co-Creation).
  * @module synthesizer
  * 
  * @changelog
- * - 2.3.1 (2025-11-14): [CLEANUP] Corrected file header path to match project name.
- * - 2.3.0 (2025-09-20): [REFACTOR] Added standard file header and JSDoc comments for clarity and maintainability.
+ * - 3.1.1 (2025-11-16): [FIX] Восстановлен полный код метода `findAndReportDuplicates` (было пропущено).
+ * - 3.1.0 (2025-11-16): [UX/DASHBOARD] Интегрировал synthesizeSelectedNotes с ProcessingDashboardView для консистентного UX длительных AI-операций.
+ * - 3.0.0 (2025-11-16): [FEATURE/SYNTHESIS] Implemented `synthesizeSelectedNotes`. Takes selected TFiles, reads content, calls AI with 'note_synthesizer' prompt, and creates a new master file.
  */
 
 import { App, TFile, Notice } from 'obsidian';
 import { VaultIndexer, IndexedFile } from './indexer';
 import { VaultCortexSettings } from './settings';
+import { AIEnrichmentEngine } from './engine'; 
+import { PromptItem } from './defaults';
+import { ProcessingDashboardView } from './dashboard'; 
 
 /**
  * @interface DuplicateGroup
@@ -29,19 +33,24 @@ interface DuplicateGroup {
 
 /**
  * @class DuplicateSynthesizer
- * @description Manages the workflow for finding, reporting on, and resolving semantic duplicates.
+ * @description Manages the workflow for finding, reporting on, and resolving semantic duplicates, and synthesizing master notes.
  */
 export class DuplicateSynthesizer {
     private app: App;
     private settings: VaultCortexSettings;
     private indexer: VaultIndexer;
+    private engine: AIEnrichmentEngine;
+    private openDashboard: () => Promise<ProcessingDashboardView | null>; 
+
     private reportFile: TFile | null = null;
     private duplicateGroups: Map<string, DuplicateGroup> = new Map();
     
-    constructor(app: App, settings: VaultCortexSettings, indexer: VaultIndexer) {
+    constructor(app: App, settings: VaultCortexSettings, indexer: VaultIndexer, engine: AIEnrichmentEngine, openDashboard: () => Promise<ProcessingDashboardView | null>) {
         this.app = app;
         this.settings = settings;
         this.indexer = indexer;
+        this.engine = engine;
+        this.openDashboard = openDashboard;
     }
     
     /**
@@ -92,19 +101,111 @@ export class DuplicateSynthesizer {
             
         } catch (error) {
             notice.hide();
-            new Notice('Error finding duplicates: ' + error.message);
+            new Notice('Error finding duplicates: ' + (error as Error).message);
             console.error('Duplicate search error:', error);
         }
     }
-
+    
     /**
-     * Handles the 'synthesize' action for a group. (Currently a placeholder).
-     * @param id The ID of the duplicate group.
+     * [CORE SYNTHESIS LOGIC] Combines content from multiple selected TFiles into a single, structured master note using the AI.
+     * @param files The array of TFile objects selected for synthesis.
      */
-    async synthesizeGroupById(id: string) { 
-        console.log(`Synthesizing group ${id}... (Not implemented yet)`); 
-        new Notice('Функция "Синтезировать" будет добавлена в следующей итерации.');
-        // TODO: Implement actual synthesis logic
+    async synthesizeSelectedNotes(files: TFile[]): Promise<void> {
+        const dashboard = await this.openDashboard();
+        if (!dashboard) {
+            new Notice('Не удалось открыть дашборд для отображения прогресса синтеза.');
+            return;
+        }
+
+        dashboard.clear();
+        dashboard.setTitle(`AI Синтез: Создание мастер-текста`);
+        dashboard.updateProgress(0, 3); // 3 steps: Read, Call AI, Write
+
+        const promptTemplate = this.settings.prompts.find(p => p.id === 'note_synthesizer');
+        if (!promptTemplate) {
+            const msg = 'Ошибка: промпт "Note Synthesizer" не найден в настройках.';
+            dashboard.addLogMessage(msg, true);
+            new Notice(msg, 15000);
+            return;
+        }
+        
+        try {
+            // 1. Prepare Content for AI
+            dashboard.addLogMessage(`1/3. Чтение и подготовка контента из ${files.length} файлов...`);
+            dashboard.updateProgress(1, 3);
+            const fileContents: { path: string, content: string }[] = await Promise.all(files.map(async (file) => ({
+                path: file.path,
+                content: await this.app.vault.cachedRead(file),
+            })));
+            
+            // Format content into a single prompt section
+            const combinedTexts = fileContents.map((item, index) => 
+                `### [${index + 1}] ${item.path}\n\n${item.content.trim()}\n\n---`
+            ).join('\n');
+            
+            const prompt = promptTemplate.user_prompt_template
+                .replace(/{count}/g, String(files.length))
+                .replace(/{texts}/g, combinedTexts);
+            
+            const fullPrompt = `${promptTemplate.system_prompt}\n\n${prompt}`;
+            
+            // 2. Call AI for Synthesis
+            dashboard.addLogMessage(`2/3. Отправка запроса на синтез в AI... Модель: ${this.settings.modelRoles.synthesis}`);
+            dashboard.updateProgress(2, 3);
+            const modelToUse = this.settings.modelRoles.synthesis;
+            
+            const { responseText } = await this.engine.callGeminiAPI(
+                fullPrompt, 
+                modelToUse, 
+                files.map(f => f.path), 
+                'note_synthesizer', 
+                this.settings.synthesisGenerationConfig
+            );
+            
+            if (!responseText || responseText.trim().length < 50) {
+                 throw new Error('AI вернул слишком короткий или пустой ответ. Попробуйте с другими файлами.');
+            }
+
+            // 3. Create Master Note
+            dashboard.addLogMessage('3/3. Создание и сохранение мастер-текста...');
+            dashboard.updateProgress(3, 3);
+            const synthesisTime = new Date().toISOString().slice(0, 10);
+            
+            // Generate a more meaningful file name: Use the common part of the names or a generic term
+            const baseName = files[0].basename.replace(/[^a-zA-Zа-яА-Я0-9]+/g, '_').slice(0, 20);
+            const synthesizedFileName = `Синтез_${baseName}_${synthesisTime}.md`;
+            const masterPath = files[0].parent?.path ? `${files[0].parent.path}/${synthesizedFileName}` : synthesizedFileName;
+            
+            // Add Frontmatter to the synthesized content
+            const sourceLinks = files.map(f => `  - "[[${f.path}]]"`).join('\n');
+            const synthesizedContent = `---
+content_type: Статья
+status: Завершено
+tags: [ai_synthesis, master_note]
+processed_date: ${synthesisTime}
+ai_model: ${modelToUse}
+---
+
+# 🔀 Мастер-Текст (Синтез ${files.length} заметок)
+
+${responseText.trim()}
+
+## Источники
+${sourceLinks}
+`;
+
+            const newFile = await this.app.vault.create(masterPath, synthesizedContent);
+            
+            dashboard.addLogMessage(`✅ Синтез завершен. Файл: [[${newFile.path}]]`);
+            new Notice(`✅ Мастер-текст создан: ${newFile.basename}`);
+            this.app.workspace.getLeaf().openFile(newFile);
+
+        } catch (error) {
+            const errorMessage = (error as Error).message || String(error);
+            dashboard.addLogMessage(`❌ Критическая ошибка синтеза: ${errorMessage}`, true);
+            new Notice(`❌ Ошибка синтеза: ${errorMessage}`, 10000);
+            console.error('Synthesis Error:', error);
+        }
     }
 
     /**
@@ -166,7 +267,7 @@ export class DuplicateSynthesizer {
         
         if (group.status === 'pending') {
             section += `#### Actions\n\n`;
-            section += `\`button-synthesize-${group.id}\` `;
+            // NOTE: button-synthesize has been removed
             section += `\`button-keep-${group.id}\` `;
         }
         

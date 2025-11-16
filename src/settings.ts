@@ -1,5 +1,5 @@
 // vault-cortex-ai/src/settings.ts
-// v10.1.0 @ 2025-11-14 20:10:00
+// v11.4.0 @ 2025-11-16 07:45:00
 
 /**
  * @file settings.ts
@@ -7,12 +7,14 @@
  * @module settings
  * 
  * @changelog
- * - 10.1.0 (2025-11-14): [CRITICAL FIX] Changed `qualityScale` type from `string` to `DictionaryItem[]` to align with new data structure and fix UI rendering errors.
- * - 10.0.0 (2025-11-14): [REFACTOR] Major refactoring. This file now exclusively holds data contracts (interfaces, types) and default settings values. All UI logic has been moved to `settings-ui.ts` and `settings-editors.ts`.
+ * - 11.4.0 (2025-11-16): [FEATURE/CLUSTERING] Added `topTerms` to `ClusterNameItem` to store and display keywords on cluster cards.
+ * - 11.3.0 (2025-11-16): [FEATURE/CLUSTERING] Added `clusterNames` to store AI-generated names for "Thematic Tables".
+ * - 11.2.0 (2025-11-16): [FEATURE] Added `numberOfClusters` setting for the new Lexical Clustering feature.
  */
 
 import { DEFAULT_PROMPTS, DEFAULT_CONTENT_TYPES, DEFAULT_STATUSES, DEFAULT_PROJECTS, DEFAULT_QUALITY_SCALE } from './defaults';
 import { DictionaryItem, PromptItem } from './defaults';
+import { SortField } from './browser/types';
 
 // Interfaces
 export type GeminiModel = 'gemini-2.5-pro' | 'gemini-2.5-flash' | 'gemini-2.5-flash-latest' | 'gemini-2.5-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-flash-lite-preview';
@@ -27,12 +29,22 @@ export const GEMINI_RATE_LIMITS: Record<GeminiModel, number> = {
     'gemini-2.5-flash-lite-preview': 15,
 };
 
-export interface GenerationConfig { temperature: number; topP: number; maxOutputTokens: number; }
+export interface GenerationConfig { 
+    temperature: number; 
+    topP: number; 
+    maxOutputTokens: number; 
+}
+
+export type GenesisStage = 'initial' | 'scouted' | 'unified' | 'classified';
+
+export interface ClusterNameItem {
+    id: number;
+    name: string;
+    topTerms: string[]; // NEW: Ключевые слова для отображения на карточке
+}
 
 export interface VaultCortexSettings {
     geminiApiKey: string;
-    ollamaEnabled: boolean;
-    ollamaEndpoint: string;
     excludeFolders: string[];
     contentTypes: DictionaryItem[];
     statuses: DictionaryItem[];
@@ -43,27 +55,25 @@ export interface VaultCortexSettings {
     maxBatchSizeInChars: number;
     skipProcessedFiles: boolean;
     minFileSize: number;
-    categorizeWithFullText: boolean;
+    useTaxonomyInAnalysis: boolean;
+    analyzeSubfolders: boolean;
     requestsPerMinute: number;
     modelRoles: { enrichment: GeminiModel; synthesis: GeminiModel; local: string; };
     embeddingModel: EmbeddingModel;
     enrichmentGenerationConfig: GenerationConfig;
     synthesisGenerationConfig: GenerationConfig;
     browserNotesPerPage: number;
-    browserDefaultSortOrder: 'path' | 'size' | 'created' | 'modified' | 'quality_score';
-    backupEnabled: boolean;
-    backupLocation: string;
-    backupKeepDays: number;
-    usageStatistics: { date: string; geminiRequests: number; tokensUsed: number; filesProcessedLocally: number; };
+    browserDefaultSortOrder: SortField;
     yamlMigrationCompleted: boolean;
     debugModeEnabled: boolean;
+    genesisStage: GenesisStage; // Tracks the state of the Genesis Workbench process
+    numberOfClusters: number; // The number of clusters for K-Means
+    clusterNames: ClusterNameItem[]; // Storage for AI-generated cluster names
     [key: string]: any;
 }
 
 export const DEFAULT_SETTINGS: VaultCortexSettings = {
     geminiApiKey: '',
-    ollamaEnabled: false,
-    ollamaEndpoint: 'http://localhost:11434',
     excludeFolders: ['.obsidian', '.trash', '_archive', '_VCAI_Debug_Logs'],
     contentTypes: DEFAULT_CONTENT_TYPES,
     statuses: DEFAULT_STATUSES,
@@ -74,18 +84,18 @@ export const DEFAULT_SETTINGS: VaultCortexSettings = {
     maxBatchSizeInChars: 180000,
     skipProcessedFiles: true,
     minFileSize: 50,
-    categorizeWithFullText: false,
+    useTaxonomyInAnalysis: true,
+    analyzeSubfolders: true,
     requestsPerMinute: GEMINI_RATE_LIMITS['gemini-2.5-flash'],
     modelRoles: { enrichment: 'gemini-2.5-flash', synthesis: 'gemini-2.5-pro', local: 'llama3' },
     embeddingModel: 'gemini-embedding-001',
-    enrichmentGenerationConfig: { temperature: 0.5, topP: 0.95, maxOutputTokens: 65536 },
-    synthesisGenerationConfig: { temperature: 0.7, topP: 0.9, maxOutputTokens: 65536 },
+    enrichmentGenerationConfig: { temperature: 0.5, topP: 0.95, maxOutputTokens: 8192 },
+    synthesisGenerationConfig: { temperature: 0.7, topP: 0.9, maxOutputTokens: 8192 },
     browserNotesPerPage: 50,
     browserDefaultSortOrder: 'path',
-    backupEnabled: true,
-    backupLocation: '.backups/vault-cortex-ai',
-    backupKeepDays: 7,
-    usageStatistics: { date: new Date().toISOString().slice(0, 10), geminiRequests: 0, tokensUsed: 0, filesProcessedLocally: 0 },
     yamlMigrationCompleted: false,
     debugModeEnabled: false,
+    genesisStage: 'initial',
+    numberOfClusters: 15,
+    clusterNames: [], 
 };

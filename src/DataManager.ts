@@ -1,5 +1,5 @@
 // vault-cortex-ai/src/DataManager.ts
-// v2.5.0 @ 2025-11-14 20:10:00
+// v2.6.0 @ 2025-11-15 09:30:00
 
 /**
  * @file DataManager.ts
@@ -7,9 +7,9 @@
  * @module DataManager
  * 
  * @changelog
+ * - 2.6.0 (2025-11-15): [REFACTOR/PARADIGM] Updated all methods to work with the new `name`-based `DictionaryItem` structure, removing all dependencies on the `id` field.
  * - 2.5.0 (2025-11-14): [FIX] Updated `getQualityScaleCriteria` to format the `DictionaryItem[]` array into a YAML string for AI consumption, aligning with the new data structure.
  * - 2.4.0 (2025-11-14): [REFACTOR] Removed `getCoreTags`. Changed dictionary getters to return formatted strings with descriptions for better AI context.
- * - 2.3.0 (2025-09-20): [REFACTOR] Added standard file header and JSDoc comments for enhanced code clarity and maintainability.
  */
 
 import { App } from 'obsidian';
@@ -33,17 +33,17 @@ export class DataManager {
     }
 
     /**
-     * Formats a dictionary into a string of "id: description".
+     * Formats a dictionary into a string of "name: description".
      * @param items The dictionary items to format.
      * @returns A string with each item on a new line.
      */
     private getFormattedDictionary(items: DictionaryItem[]): string {
-        return items.map(item => `${item.id}: ${item.description}`).join('\n');
+        return items.map(item => `${item.name}: ${item.description}`).join('\n');
     }
 
     /**
      * @returns A formatted string of content types with their descriptions.
-     * @example "essay: An author's text...\narticle: A complete, structured text..."
+     * @example "Эссе: Авторский текст...\nСтатья: Завершенный, структурированный текст..."
      */
     public getFormattedContentTypes(): string {
         return this.getFormattedDictionary(this.settings.contentTypes);
@@ -69,8 +69,8 @@ export class DataManager {
     public getQualityScaleCriteria(): string {
         let yamlString = 'levels:\n';
         this.settings.qualityScale.forEach(item => {
-            yamlString += `  ${item.id}:\n`;
-            yamlString += `    level_name: "${item.name}"\n`;
+            // Here 'name' acts as the level identifier (e.g., "1", "2")
+            yamlString += `  ${item.name}:\n`;
             yamlString += `    description: "${item.description}"\n`;
         });
         return yamlString;
