@@ -1,5 +1,5 @@
 // vault-cortex-ai/src/indexer.ts
-// v3.9.0 @ 2025-11-16 17:36:00
+// v3.9.1 @ 2025-11-16 18:10:00
  
  /**
   * @file indexer.ts
@@ -7,15 +7,14 @@
   * @module indexer
   * 
   * @changelog
+  * - 3.9.1 (2025-11-16): [FIX] Updated index version to reflect architectural changes.
   * - 3.9.0 (2025-11-16): [REFACTOR/FIX] Removed all clustering and settings-saving logic from `reindexVault` to fix SRP violation and `saveSettings` bug. Added `applyClusteringResult` for clean orchestration by ServiceFacade.
   * - 3.8.0 (2025-11-16): [FEATURE/CLUSTERING] `reindexVault` теперь сохраняет `topTerms` вместе с именами кластеров в настройках для отображения в браузере.
-  * - 3.7.1 (2025-11-16): [REFACTOR] Добавлен флаг `force` в `reindexVault` для поддержки принудительной переиндексации после операций очистки метаданных.
   */
  
- import { App, TFile, Notice, CachedMetadata, stringifyYaml } from 'obsidian';
- import { VaultCortexSettings, ClusterNameItem } from './settings';
+ import { App, TFile, Notice, CachedMetadata } from 'obsidian';
+ import { VaultCortexSettings } from './settings';
  import { TFIDFEngine, TFIDFState } from './TFIDF_Engine';
- import { PatchableField } from './FilePatcher';
  
  /**
   * @interface FileMetadata
@@ -129,7 +128,7 @@
 
  		const stats = this.calculateStats(indexedFiles);
  		this.index = {
- 			version: '3.9.0',
+ 			version: '3.9.1',
  			indexed_at: new Date().toISOString(),
  			stats,
  			files: indexedFiles,
@@ -503,7 +502,7 @@
                      this.index.files.forEach(file => { file.modified = new Date(file.modified); file.created = new Date(file.created); });
                  }
              } else {
-                 this.index = { version: '3.9.0', indexed_at: new Date().toISOString(), stats: { total_files: 0, with_ai_metadata: 0, unique_tags: 0 }, files: [], embeddings: {} };
+                 this.index = { version: '3.9.1', indexed_at: new Date().toISOString(), stats: { total_files: 0, with_ai_metadata: 0, unique_tags: 0 }, files: [], embeddings: {} };
              }
          } catch (error) {
              console.error('Vault Cortex AI: Не удалось загрузить индекс:', error);

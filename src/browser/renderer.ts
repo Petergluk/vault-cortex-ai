@@ -1,21 +1,21 @@
 // vault-cortex-ai/src/browser/renderer.ts
-// v9.6.0 @ 2025-11-16 08:15:00
+// v9.6.1 @ 2025-11-16 19:15:00
 /**
  * @file renderer.ts
  * @description Handles all DOM rendering for the Visual Note Browser.
  * @module browser/renderer
  * 
  * @changelog
+ * - 9.6.1 (2025-11-16): [FIX/REGRESSION] Passed the `state` object to `renderNoteCard` to fix a critical `ReferenceError: state is not defined` bug that broke all card rendering.
  * - 9.6.0 (2025-11-16): [FEATURE/CLUSTERING] UNLOCKED: Implemented display of `topTerms` on the cluster card for instant thematic clarity.
  * - 9.5.1 (2025-11-16): [FEATURE/CLUSTERING] Updated `renderClusterCard` to display AI-generated cluster name.
- * - 9.5.0 (2025-11-16): [FEATURE/SYNTHESIS] Added 'Синтезировать' button to bulk actions bar.
  */
 
 import { debounce, MarkdownRenderer, Setting } from 'obsidian';
 import { IndexedFile } from '../indexer';
 import { BrowserState, SmartFilterOptions, ViewMode, SortField } from './types';
 import { DictionaryItem } from '../defaults';
-import { ClusterGroup } from './state'; // Import ClusterGroup
+import { ClusterGroup } from './state';
 
 /**
  * @class BrowserRenderer
@@ -89,12 +89,11 @@ export class BrowserRenderer {
 
         const rightGroup = filterPanel.createDiv('vnb-filter-group-right');
 
-        // Only show content/status/project filters if not in cluster mode or if a cluster filter is active
         if (state.viewMode !== 'clusters' || state.clusterFilterId !== 'all') {
             const createDropdown = (key: keyof BrowserState, options: DictionaryItem[], placeholder: string) => {
                 new Setting(rightGroup).addDropdown(dropdown => {
                     dropdown.addOption('all', placeholder);
-                    options.forEach(opt => dropdown.addOption(opt.name, opt.name)); // Use name for both value and text
+                    options.forEach(opt => dropdown.addOption(opt.name, opt.name));
                     dropdown.setValue(state[key] as string);
                     dropdown.onChange(value => onStateChange(key, value));
                 });
@@ -103,16 +102,13 @@ export class BrowserRenderer {
             createDropdown('contentType', smartOptions.contentTypes, 'Все типы');
             createDropdown('status', smartOptions.statuses, 'Все статусы');
             createDropdown('project', smartOptions.projects, 'Все проекты');
-        } else {
-            // Show Cluster Status/ID Filter here if needed later
         }
 
         const viewModeSetting = new Setting(rightGroup);
         viewModeSetting.controlEl.addClass('vnb-view-mode-toggle');
         
-        // NEW: Cluster View Button
         viewModeSetting.addButton(btn => btn
-            .setIcon('cluster')
+            .setIcon('boxes') // FIX: Used an existing icon name
             .setTooltip('Тематические столы (Кластеры)')
             .onClick(() => onStateChange('viewMode', 'clusters'))
             .setDisabled(state.viewMode === 'clusters')
@@ -134,8 +130,8 @@ export class BrowserRenderer {
 
     public renderBulkActions(
         state: BrowserState,
-        selectedCount: number, // NEW: Receive selected count
-        displayedCount: number, // NEW: Receive displayed count
+        selectedCount: number,
+        displayedCount: number,
         onStateChange: (key: keyof BrowserState, value: any) => void,
         handlers: {
             onRefresh: () => void,
@@ -143,15 +139,14 @@ export class BrowserRenderer {
             onInvertSelection: () => void,
             onAcceptAll: () => void,
             onDeleteSelected: () => void,
-            onClearClusterFilter: () => void, // NEW Handler
-            onSynthesizeSelected: () => void, // NEW Handler for Synthesis
+            onClearClusterFilter: () => void,
+            onSynthesizeSelected: () => void,
         }
     ) {
         const bulkButtons = this.container.querySelector('.vnb-bulk-buttons');
         if (!bulkButtons) return;
         bulkButtons.empty();
         
-        // Display current stats
         if (state.clusterFilterId !== 'all') {
             this.stats.setText(`Файлов в кластере: ${displayedCount}. Выбрано: ${selectedCount}`);
         } else {
@@ -161,14 +156,12 @@ export class BrowserRenderer {
         const leftSide = bulkButtons.createDiv('vnb-bulk-group');
         
         if (state.clusterFilterId !== 'all') {
-            // New "Back to Clusters" button
             leftSide.createEl('button', { text: '← К Кластерам' }).onClickEvent(handlers.onClearClusterFilter);
         }
         
         leftSide.createEl('button', { text: 'Выделить все' }).onClickEvent(handlers.onSelectAll);
         leftSide.createEl('button', { text: 'Инвертировать' }).onClickEvent(handlers.onInvertSelection);
         
-        // NEW: Synthesis Button
         leftSide.createEl('button', { 
             text: '🔀 Синтезировать', 
             cls: 'mod-cta',
@@ -195,7 +188,6 @@ export class BrowserRenderer {
         );
     }
     
-    // NEW METHOD: Renders a thematic cluster card
     public renderClusterCard(
         clusterGroup: ClusterGroup,
         onClusterClick: (clusterId: number) => void
@@ -203,17 +195,14 @@ export class BrowserRenderer {
         const card = this.grid.createDiv({ cls: 'vnb-cluster-card' });
         card.onClickEvent(() => onClusterClick(clusterGroup.id));
         
-        // Use AI-generated name or fallback
         card.createEl('h3', { text: clusterGroup.name }); 
-        
         card.createEl('p', { text: `Найдено ${clusterGroup.count} заметок`, cls: 'vnb-cluster-count' });
         
-        // UNLOCKED: Display top terms (The final piece!)
         if (clusterGroup.topTerms && clusterGroup.topTerms.length > 0) {
             const termsEl = card.createDiv('vnb-cluster-terms');
             termsEl.createEl('span', { text: 'Ключевые слова: ', cls: 'vnb-meta-label' });
             clusterGroup.topTerms.forEach(term => {
-                 termsEl.createEl('span', { text: term, cls: 'vnb-tag' }); // Use vnb-tag for styling consistency
+                 termsEl.createEl('span', { text: term, cls: 'vnb-tag' });
             });
         }
         
@@ -223,6 +212,7 @@ export class BrowserRenderer {
     public renderNoteCard(
         file: IndexedFile,
         isSelected: boolean,
+        state: BrowserState, // FIX: Pass state object here
         handlers: {
             onSelectionChange: (filePath: string, isShiftClick: boolean) => void,
             onOpen: () => void,
@@ -262,12 +252,12 @@ export class BrowserRenderer {
         if (file.metadata?.content_type) createTag(file.metadata.content_type, 'contentType', file.metadata.content_type);
         if (file.metadata?.status) createTag(file.metadata.status, 'status', file.metadata.status);
         if (file.metadata?.project) createTag(`🚀 ${file.metadata.project}`, 'project', file.metadata.project);
-        // NEW: Display Cluster ID
+        
+        // FIX: Check state.clusterFilterId
         if (file.metadata?.cluster_id !== undefined && state.clusterFilterId === 'all') {
             const clusterTag = createTag(`📚 Стол ${file.metadata.cluster_id + 1}`, 'clusterFilterId', String(file.metadata.cluster_id), 'vnb-cluster-tag');
             clusterTag.onClickEvent(e => { e.stopPropagation(); handlers.onTagClick('clusterFilterId', String(file.metadata.cluster_id)); });
         }
-
 
         if (file.metadata?.quality_score) {
             const qualityTag = createTag(`⭐ ${file.metadata.quality_score}/10`, 'searchQuery', '', 'vnb-quality-tag');
@@ -314,7 +304,6 @@ export class BrowserRenderer {
         const actions = mainContent.createDiv('vnb-feed-actions');
         const expandButton = actions.createEl('button', { text: 'Развернуть' });
         
-        // UX FIX: Add an icon to the expand button
         expandButton.createSpan('', (span) => { span.addClass('vnb-expand-icon'); span.setText('▼'); });
 
         const expandedContent = item.createDiv('vnb-expanded-content');

@@ -1,13 +1,13 @@
 // vault-cortex-ai/src/ServiceFacade.ts
-// v1.1.0 @ 2025-11-16 17:36:00
+// v1.1.1 @ 2025-11-16 20:10:00
 /**
  * @file ServiceFacade.ts
  * @description Центральный фасад для всех ключевых сервисов плагина. Предоставляет единый, чистый интерфейс для выполнения команд.
  * @module ServiceFacade
  * 
  * @changelog
- * - 1.1.0 (2025-11-16): [REFACTOR] Added `runFullReindexAndClustering` to orchestrate indexing and clustering. Now accepts plugin instance to save settings, solving SRP violation.
- * - 1.0.0 (2025-11-16): Initial creation. Centralizes access to Indexer, Engine, Deduplicator, Synthesizer, and MetaAnalysisService.
+ * - 1.1.1 (2025-11-16): [UX] Added more descriptive and persistent `Notice` messages to `runFullReindexAndClustering` for better user feedback.
+ * - 1.1.0 (2025-11-16): [REFACTOR] Added `runFullReindexAndClustering` to orchestrate indexing and clustering.
  */
 
 import { App, TFile, TFolder, Notice } from 'obsidian';
@@ -39,7 +39,6 @@ export class ServiceFacade {
     public patcher: FilePatcher;
     public clusteringService: ClusteringService;
     
-    // Utility references
     private getFilesFromFolder: (folder: TFolder) => TFile[];
 
     constructor(plugin: VaultCortex, getFilesFromFolder: (folder: TFolder) => TFile[]) {
@@ -57,31 +56,27 @@ export class ServiceFacade {
         this.clusteringService = plugin.clusteringService;
     }
     
-    /**
-     * Запускает полный процесс переиндексации и кластеризации хранилища.
-     * @param force Принудительно запустить переиндексацию, даже если кэш уже загружен.
-     */
     public async runFullReindexAndClustering(force: boolean = false) {
-        // Step 1: Re-index the entire vault to get fresh lexical vectors.
+        const notice = new Notice('Запуск полной переиндексации и кластеризации...', 0);
+        
         await this.indexer.reindexVault(force);
         const files = await this.indexer.getAllIndexedFiles();
         if (files.length === 0) {
+            notice.hide();
             new Notice('В хранилище нет файлов для кластеризации.');
             return;
         }
 
-        // Step 2: Build clusters based on the indexed files.
-        const clusterNotice = new Notice('Кластеризация Тематических Столов...', 0);
+        notice.setMessage('Кластеризация Тематических Столов...');
         const clusterResult = this.clusteringService.buildClusters(files, this.settings.numberOfClusters);
         
         if (clusterResult.clusterCentroids.length === 0) {
-            clusterNotice.hide();
+            notice.hide();
             new Notice('Кластеризация не была выполнена (недостаточно данных).');
             return;
         }
 
-        // Step 3: Get top terms for each cluster and then ask AI to name them.
-        clusterNotice.setMessage('Именование кластеров (AI)...');
+        notice.setMessage('Именование кластеров (AI)...');
         const tfidfEngine = this.indexer.getTFIDFEngine();
         
         const clustersWithTerms = clusterResult.clusterCentroids.map((centroid, index) => ({
@@ -91,7 +86,6 @@ export class ServiceFacade {
         
         const namesFromAI = await this.clusteringService.generateClusterNames(clustersWithTerms);
 
-        // Step 4: Merge AI names with locally generated top terms and save to settings.
         const finalClusterNames = clustersWithTerms.map(c => {
             const aiName = namesFromAI.find(n => n.id === c.id)?.name || `Тематический Стол ${c.id + 1}`;
             return { id: c.id, name: aiName, topTerms: c.terms };
@@ -100,11 +94,10 @@ export class ServiceFacade {
         this.plugin.settings.clusterNames = finalClusterNames;
         await this.plugin.saveSettings();
 
-        // Step 5: Apply the cluster IDs back to the index.
         await this.indexer.applyClusteringResult(clusterResult.filePathToClusterId);
 
-        clusterNotice.hide();
-        new Notice(`Переиндексация и кластеризация завершены. Найдено ${finalClusterNames.length} тематических столов.`);
+        notice.hide();
+        new Notice(`Процесс завершен. Найдено ${finalClusterNames.length} тематических столов.`, 10000);
     }
 
     public async runScoutingAnalysisInVault() {

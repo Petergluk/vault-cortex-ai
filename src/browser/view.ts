@@ -1,14 +1,14 @@
 // vault-cortex-ai/src/browser/view.ts
-// v9.4.0 @ 2025-11-16 07:10:00
+// v9.4.2 @ 2025-11-16 19:15:00
 /**
  * @file view.ts
  * @description The main ItemView class for the Visual Note Browser. It coordinates the state manager and renderer.
  * @module browser/view
  * 
  * @changelog
+ * - 9.4.2 (2025-11-16): [FIX/REGRESSION] Passed `stateManager.state` to `renderNoteCard` to fix the critical `ReferenceError: state is not defined` bug.
+ * - 9.4.1 (2025-11-16): [REFACTOR] Optimized cluster card rendering by passing the full ClusterGroup object instead of just the ID, avoiding a redundant lookup.
  * - 9.4.0 (2025-11-16): [FEATURE/SYNTHESIS] Implemented `synthesizeSelected` method to trigger the AI synthesis process for selected files.
- * - 9.3.0 (2025-11-16): [FEATURE/CLUSTERING] Implemented logic to switch and render the new 'clusters' view mode and handle click events on cluster cards.
- * - 9.2.0 (2025-11-16): [UX/FIX] Убежденность, что `handleFileSelection` вызывает `renderAll` для немедленного обновления счетчика выделенных файлов в `renderBulkActions`.
  */
 
 import { App, ItemView, TFile, WorkspaceLeaf, Notice, MarkdownRenderer } from 'obsidian';
@@ -17,7 +17,7 @@ import { VaultCortexSettings } from '../settings';
 import { AIEnrichmentEngine } from '../engine';
 import { SimilarFilesModal } from '../main';
 import { BrowserRenderer } from './renderer';
-import { BrowserStateManager } from './state';
+import { BrowserStateManager, ClusterGroup } from './state';
 import { QualityScoreEditModal } from './modals';
 import { VIEW_TYPE_VISUAL_BROWSER, BrowserState } from './types';
 
@@ -77,7 +77,7 @@ export class VisualNoteBrowser extends ItemView {
         this.stateManager.currentPage = 1;
         this.stateManager.selectedFiles.clear();
         this.stateManager.lastClickedFile = null;
-        this.stateManager.state.clusterFilterId = 'all'; // Clear cluster filter
+        this.stateManager.state.clusterFilterId = 'all';
         await this.leaf.setViewState({ type: VIEW_TYPE_VISUAL_BROWSER, state: this.getViewState(), active: true });
         this.renderAll();
         this.app.workspace.trigger('layout-change');
@@ -85,13 +85,12 @@ export class VisualNoteBrowser extends ItemView {
 
     async displaySimilarFiles(sourceFileName: string, similarFiles: Array<{ file: IndexedFile, similarity: number }>) {
         this.currentFolderPath = null;
-        // UX Improvement: display a user-friendly name instead of a technical ID substring
         this.specialViewModeTitle = `Специальный режим: Похожие на "${sourceFileName}"`;
         this.stateManager.handleStateChange('searchQuery', '');
         this.stateManager.handleStateChange('contentType', 'all');
         this.stateManager.handleStateChange('status', 'all');
         this.stateManager.handleStateChange('project', 'all');
-        this.stateManager.state.clusterFilterId = 'all'; // Clear cluster filter
+        this.stateManager.state.clusterFilterId = 'all';
         
         this.specialModeFiles = similarFiles.map(item => item.file);
 
@@ -127,7 +126,7 @@ export class VisualNoteBrowser extends ItemView {
         this.specialModeFiles = undefined;
         
         if (key === 'viewMode' && value !== 'clusters') {
-            this.stateManager.state.clusterFilterId = 'all'; // Clear cluster filter on view change
+            this.stateManager.state.clusterFilterId = 'all';
         }
 
         this.renderAll();
@@ -135,8 +134,7 @@ export class VisualNoteBrowser extends ItemView {
     }
     
     private handleClusterClick(clusterId: number) {
-        // Устанавливаем новый режим, новый фильтр и очищаем старые
-        this.stateManager.handleStateChange('viewMode', 'grid'); // Переключаемся на сетку для просмотра файлов
+        this.stateManager.handleStateChange('viewMode', 'grid');
         this.stateManager.handleStateChange('clusterFilterId', clusterId);
         this.stateManager.handleStateChange('searchQuery', '');
         this.stateManager.selectedFiles.clear();
@@ -157,7 +155,6 @@ export class VisualNoteBrowser extends ItemView {
 
         const smartOptions = this.stateManager.applyFiltersAndSorting(this.currentFolderPath, this.specialModeFiles);
         
-        // Pass counts to the renderer for the bulk action display
         const selectedCount = this.stateManager.selectedFiles.size;
         const displayedCount = this.stateManager.state.viewMode === 'clusters' 
             ? this.stateManager.clusteredGroups.length 
@@ -165,7 +162,6 @@ export class VisualNoteBrowser extends ItemView {
         
         this.renderer.renderFilters(this.stateManager.state, smartOptions, this.handleStateChange.bind(this));
         
-        // CRITICAL: Render bulk actions BEFORE files to show correct count immediately
         this.renderer.renderBulkActions(
             this.stateManager.state, 
             selectedCount, 
@@ -177,11 +173,10 @@ export class VisualNoteBrowser extends ItemView {
             onAcceptAll: this.acceptAllSuggestions.bind(this),
             onDeleteSelected: this.deleteSelected.bind(this),
             onClearClusterFilter: this.handleClearClusterFilter.bind(this),
-            onSynthesizeSelected: this.synthesizeSelected.bind(this), // PASS NEW HANDLER
+            onSynthesizeSelected: this.synthesizeSelected.bind(this),
         });
 
         this.renderVisibleFiles();
-        // Update display name when cluster filter is active
         this.leaf.setViewState({ type: VIEW_TYPE_VISUAL_BROWSER, state: this.getViewState(), active: true });
     }
 
@@ -199,8 +194,8 @@ export class VisualNoteBrowser extends ItemView {
                  return;
             }
             
-            groupsToDisplay.forEach(group => this.renderClusterCard(group.id));
-            this.renderer.renderPagination(false, () => {}); // No pagination for clusters yet
+            groupsToDisplay.forEach(group => this.renderClusterCard(group));
+            this.renderer.renderPagination(false, () => {});
             
         } else {
             const filesToDisplay = this.stateManager.filteredFiles.slice(0, endIndex);
@@ -221,16 +216,14 @@ export class VisualNoteBrowser extends ItemView {
         }
     }
     
-    private renderClusterCard(clusterId: number) {
-        const group = this.stateManager.clusteredGroups.find(g => g.id === clusterId);
+    private renderClusterCard(group: ClusterGroup) {
         if (!group) return;
-        
         this.renderer.renderClusterCard(group, this.handleClusterClick.bind(this));
     }
 
 
     private renderCard(file: IndexedFile) {
-        const card = this.renderer.renderNoteCard(file, this.stateManager.selectedFiles.has(file.path), {
+        const card = this.renderer.renderNoteCard(file, this.stateManager.selectedFiles.has(file.path), this.stateManager.state, {
             onSelectionChange: this.handleFileSelection.bind(this),
             onOpen: () => {
                 const targetFile = this.app.vault.getAbstractFileByPath(file.path);
@@ -291,7 +284,7 @@ export class VisualNoteBrowser extends ItemView {
 
     private handleFileSelection(clickedFilePath: string, isShiftClick: boolean) {
         this.stateManager.handleFileSelection(clickedFilePath, isShiftClick);
-        this.renderAll(); // Re-render to update UI and stats (THIS IS CORRECT)
+        this.renderAll();
     }
 
     private handleSelectAll() {
@@ -325,7 +318,6 @@ export class VisualNoteBrowser extends ItemView {
             return;
         }
 
-        // Call the main synthesis service
         await this.app.plugins.plugins['vault-cortex-ai'].synthesizer.synthesizeSelectedNotes(filesToSynthesize);
         
         this.stateManager.selectedFiles.clear();
@@ -360,7 +352,6 @@ export class VisualNoteBrowser extends ItemView {
             if (similarFiles.length === 0) {
                 new Notice('Похожие файлы не найдены.');
             } else {
-                // Pass file name for better UX in the special view mode
                 new SimilarFilesModal(this.app, file.path.split('/').pop() || '', similarFiles).open();
             }
         } catch (error) {
@@ -468,7 +459,6 @@ export class VisualNoteBrowser extends ItemView {
              .vnb-note-card:hover { border-color: var(--interactive-accent); }
              .vnb-note-card.is-selected { border-color: var(--interactive-accent); box-shadow: 0 0 0 2px var(--interactive-accent); }
              
-             /* NEW: Cluster Card Styles */
              .vnb-cluster-card { background-color: var(--background-secondary-alt); border-radius: 10px; padding: 1.5rem; cursor: pointer; display: flex; flex-direction: column; justify-content: space-between; gap: 0.75rem; border: 2px solid var(--text-accent-rgb, 100, 100, 255); transition: all 0.3s ease; }
              .vnb-cluster-card:hover { transform: translateY(-3px); box-shadow: 0 4px 10px var(--background-modifier-box-shadow); }
              .vnb-cluster-card h3 { color: var(--text-accent); margin-top: 0; margin-bottom: 5px; font-size: 1.2em; }

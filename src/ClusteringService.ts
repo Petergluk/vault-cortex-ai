@@ -1,34 +1,27 @@
 // vault-cortex-ai/src/ClusteringService.ts
-// v1.0.0 @ 2025-11-16 17:36:00
+// v1.1.0 @ 2025-11-16 20:10:00
 /**
  * @file ClusteringService.ts
- * @description Реализует логику кластеризации K-Means на основе лексических векторов (TF-IDF) для автоматического создания "Тематических Столов" и их именование через AI.
+ * @description Реализует логику кластеризации K-Means и их именование через AI.
  * @module ClusteringService
  * 
  * @changelog
- * - 1.0.0 (2025-11-16): [REFACTOR] Initial creation. Logic moved from indexer.ts and clustering.ts to adhere to Single Responsibility Principle. Fixed critical bug with kmeans import.
+ * - 1.1.0 (2025-11-16): [RELIABILITY] Implemented a retry mechanism with exponential backoff in `generateClusterNames` to handle API 503 "overloaded" errors gracefully.
+ * - 1.0.0 (2025-11-16): [REFACTOR] Initial creation. Logic moved from indexer.ts and clustering.ts. Fixed kmeans import bug.
  */
 
 import { IndexedFile } from "./indexer";
 import { TFIDFEngine } from "./TFIDF_Engine";
-import kmeans from "ml-kmeans"; // FIX: Correctly import the kmeans function
+import kmeans from "ml-kmeans";
 import { Notice, stringifyYaml } from "obsidian";
 import { AIEnrichmentEngine } from "./engine";
 import { VaultCortexSettings, ClusterNameItem } from "./settings";
 
-/**
- * @interface ClusterResult
- * @description Результат кластеризации для последующего сохранения в индексе.
- */
 export interface ClusterResult {
     filePathToClusterId: Map<string, number>;
     clusterCentroids: number[][];
 }
 
-/**
- * @class ClusteringService
- * @description Сервис для выполнения K-Means кластеризации и AI-именования кластеров.
- */
 export class ClusteringService {
     
     private settings: VaultCortexSettings;
@@ -39,12 +32,8 @@ export class ClusteringService {
         this.engine = engine;
     }
 
-    /**
-     * Выполняет кластеризацию K-Means на лексических векторах (TF-IDF).
-     * @param files Массив проиндексированных файлов.
-     * @param numClusters Желаемое количество кластеров (K).
-     * @returns Объект ClusterResult с Map'ом соответствия файлов кластерам и центроидами.
-     */
+    private sleep(ms: number): Promise<void> { return new Promise(resolve => setTimeout(resolve, ms)); }
+
     public buildClusters(files: IndexedFile[], numClusters: number): ClusterResult {
         const validFiles = files.filter(f => f.lexicalVector && f.lexicalVector.length > 0);
         
@@ -59,7 +48,6 @@ export class ClusteringService {
         console.log(`[Clusterer] Начинаю K-Means кластеризацию для ${validFiles.length} файлов на ${numClusters} кластеров...`);
         
         try {
-            // FIX: The function is called directly from the import, not as a method of an object.
             const kmeansResult = kmeans(vectors, numClusters, { maxIterations: 100 });
 
             const filePathToClusterId = new Map<string, number>();
@@ -81,16 +69,9 @@ export class ClusteringService {
         }
     }
     
-    /**
-     * Извлекает ключевые слова из вектора центроида, используя словарь TF-IDF.
-     * @param centroid Вектор центроида кластера.
-     * @param tfidfEngine Экземпляр TFIDFEngine для доступа к словарю.
-     * @param topN Количество ключевых слов для извлечения.
-     * @returns Массив ключевых слов.
-     */
     public getTopTermsForCentroid(centroid: number[], tfidfEngine: TFIDFEngine, topN: number = 5): string[] {
         const state = tfidfEngine.getState();
-        const vocabulary = new Map(state.vocabulary); // word -> index
+        const vocabulary = new Map(state.vocabulary);
         const indexToWord: string[] = new Array(vocabulary.size);
 
         for (const [word, index] of vocabulary.entries()) {
@@ -109,17 +90,12 @@ export class ClusteringService {
             .map(item => item.term);
     }
     
-    /**
-     * Отправляет ключевые слова кластеров в AI для генерации осмысленных имен.
-     * @param clustersPayload Массив объектов с ID кластера и его ключевыми терминами.
-     * @returns Промис, разрешающийся в массив объектов с ID кластера и именем.
-     */
     public async generateClusterNames(clustersPayload: { id: number, terms: string[] }[]): Promise<ClusterNameItem[]> {
         if (clustersPayload.length === 0) return [];
         
         const promptTemplate = this.settings.prompts.find(p => p.id === 'cluster_namer');
         if (!promptTemplate) {
-            new Notice('Ошибка: промпт "Cluster Namer" не найден.');
+            new Notice('Критическая ошибка: промпт "cluster_namer" не найден.', 10000);
             return [];
         }
         
@@ -127,31 +103,45 @@ export class ClusteringService {
         const prompt = promptTemplate.user_prompt_template.replace(/{CLUSTERS_PAYLOAD}/g, payloadYaml);
         const modelToUse = this.settings.modelRoles.synthesis; 
 
-        try {
-            const { responseText } = await this.engine.callGeminiAPI(
-                `${promptTemplate.system_prompt}\n\n${prompt}`, 
-                modelToUse, 
-                [], 
-                'cluster_naming', 
-                this.settings.synthesisGenerationConfig
-            );
-            
-            const jsonMatch = responseText.match(/\[[\s\S]*\]/);
-            if (jsonMatch) {
-                const parsed = JSON.parse(jsonMatch[0]);
-                // We don't need topTerms from the AI, we generate them locally.
-                if (Array.isArray(parsed) && parsed.every(item => typeof item.id === 'number' && typeof item.name === 'string')) {
-                    return parsed.map(item => ({ id: item.id, name: item.name, topTerms: [] })); // topTerms will be added by the caller
+        let attempts = 0;
+        const maxAttempts = 3;
+        const retryDelay = 60 * 1000; // 1 minute
+
+        while (attempts < maxAttempts) {
+            attempts++;
+            try {
+                const { responseText } = await this.engine.callGeminiAPI(
+                    `${promptTemplate.system_prompt}\n\n${prompt}`, 
+                    modelToUse, 
+                    [], 
+                    'cluster_naming', 
+                    this.settings.synthesisGenerationConfig
+                );
+                
+                const jsonMatch = responseText.match(/\[[\s\S]*\]/);
+                if (jsonMatch) {
+                    const parsed = JSON.parse(jsonMatch[0]);
+                    if (Array.isArray(parsed) && parsed.every(item => typeof item.id === 'number' && typeof item.name === 'string')) {
+                        return parsed.map(item => ({ id: item.id, name: item.name, topTerms: [] }));
+                    }
+                }
+                console.error('[Clusterer] Не удалось распарсить ответ AI для именования кластеров:', responseText);
+                throw new Error("Некорректный формат ответа от AI.");
+
+            } catch (error) {
+                const errorMessage = (error as Error).message;
+                console.error(`[Clusterer] Ошибка при вызове AI (попытка ${attempts}/${maxAttempts}):`, error);
+
+                if (errorMessage.includes('503') && attempts < maxAttempts) {
+                    const notice = new Notice(`AI перегружен (503). Повторная попытка ${attempts + 1}/${maxAttempts} через 60 секунд...`, 0);
+                    await this.sleep(retryDelay);
+                    notice.hide();
+                } else {
+                    new Notice(`Ошибка именования кластеров AI: ${errorMessage}`, 15000);
+                    return [];
                 }
             }
-
-            console.error('[Clusterer] Не удалось распарсить ответ AI для именования кластеров:', responseText);
-            return [];
-            
-        } catch (error) {
-            console.error('[Clusterer] Ошибка при вызове AI для именования кластеров:', error);
-            new Notice('Ошибка именования кластеров AI. Проверьте консоль.');
-            return [];
         }
+        return [];
     }
 }
