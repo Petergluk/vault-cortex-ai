@@ -1,5 +1,5 @@
 // vault-cortex-ai/src/indexer.ts
-// v3.8.0 @ 2025-11-16 07:45:00
+// v3.9.0 @ 2025-11-16 17:36:00
  
  /**
   * @file indexer.ts
@@ -7,17 +7,15 @@
   * @module indexer
   * 
   * @changelog
+  * - 3.9.0 (2025-11-16): [REFACTOR/FIX] Removed all clustering and settings-saving logic from `reindexVault` to fix SRP violation and `saveSettings` bug. Added `applyClusteringResult` for clean orchestration by ServiceFacade.
   * - 3.8.0 (2025-11-16): [FEATURE/CLUSTERING] `reindexVault` теперь сохраняет `topTerms` вместе с именами кластеров в настройках для отображения в браузере.
   * - 3.7.1 (2025-11-16): [REFACTOR] Добавлен флаг `force` в `reindexVault` для поддержки принудительной переиндексации после операций очистки метаданных.
-  * - 3.7.0 (2025-11-16): [FEATURE/CLUSTERING] Интеграция AI-именования: `reindexVault` теперь вызывает `generateClusterNames` и сохраняет результат в `settings.clusterNames`.
   */
  
  import { App, TFile, Notice, CachedMetadata, stringifyYaml } from 'obsidian';
  import { VaultCortexSettings, ClusterNameItem } from './settings';
  import { TFIDFEngine, TFIDFState } from './TFIDF_Engine';
  import { PatchableField } from './FilePatcher';
- import { LexicalClusterer } from './clustering'; 
- import { AIEnrichmentEngine } from './engine'; 
  
  /**
   * @interface FileMetadata
@@ -36,7 +34,7 @@
      processed_date?: string;
      ai_model?: string;
      category?: string;
-     cluster_id?: number; // NEW: Cluster ID for Lexical Clustering
+     cluster_id?: number;
  }
  
  /**
@@ -51,7 +49,7 @@
      created: Date;
      metadata?: FileMetadata;
      lexicalVector?: number[];
-     content?: string; // Preview content
+     content?: string;
  }
  
  /**
@@ -63,7 +61,7 @@
      indexed_at: string;
      stats: { total_files: number; with_ai_metadata: number; unique_tags: number; };
      files: IndexedFile[];
-     embeddings: Record<string, number[]>; // Maps a plain sense_id to its semantic vector
+     embeddings: Record<string, number[]>;
      tfidfState?: TFIDFState;
  }
  
@@ -77,33 +75,29 @@
  	private index: VaultIndex | null = null;
  	private indexPath: string;
     private tfidfEngine: TFIDFEngine;
-    private clusterer: LexicalClusterer; 
-    private engine: AIEnrichmentEngine;
  	
- 	constructor(app: App, settings: VaultCortexSettings, engine: AIEnrichmentEngine) {
+ 	constructor(app: App, settings: VaultCortexSettings) {
  		this.app = app;
  		this.settings = settings;
-        this.engine = engine;
         this.indexPath = `${this.app.vault.configDir}/plugins/vault-cortex-ai/metadata_cache.json`;
         this.tfidfEngine = new TFIDFEngine();
-        this.clusterer = new LexicalClusterer(this.settings, this.engine);
  	}
  	
      /**
       * Scans the entire vault, re-indexing all markdown files to build a fresh metadata cache, including TF-IDF vectors.
       * @param force Если true, принудительно запускает переиндексацию.
-      * @returns A promise that resolves to the newly created `VaultIndex`.
+      * @returns A promise that resolves when indexing is complete.
       */
- 	async reindexVault(force: boolean = false): Promise<VaultIndex> {
+ 	async reindexVault(force: boolean = false): Promise<void> {
         if (!force && this.index) {
              console.log('Vault Cortex AI: Индекс уже загружен. Пропуск полной переиндексации.');
-             return this.index;
+             return;
         }
  		console.log('Vault Cortex AI: Начинаю переиндексацию хранилища...');
  		const startTime = Date.now();
  		const files = this.app.vault.getMarkdownFiles().filter(f => !this.shouldSkipFile(f));
  		
-        const reindexNotice = new Notice('Переиндексация: 1/3. Обработка корпуса (TF-IDF)...', 0);
+        const reindexNotice = new Notice('Переиндексация: 1/2. Обработка корпуса (TF-IDF)...', 0);
 
         // 1. Process Corpus for TF-IDF
         const corpus = await Promise.all(
@@ -113,7 +107,7 @@
         this.tfidfEngine.processCorpus(corpus);
 
         // 2. Index Files and Calculate Lexical Vectors
-        reindexNotice.setMessage('Переиндексация: 2/3. Расчет лексических векторов...');
+        reindexNotice.setMessage('Переиндексация: 2/2. Расчет лексических векторов...');
         let indexedFiles: IndexedFile[] = [];
         const embeddings: Record<string, number[]> = {};
 
@@ -132,56 +126,10 @@
  				console.error(`[Indexer] Критическая ошибка при индексации ${file.path}:`, error);
  			}
  		}
-        
-        // 3. Perform Clustering (K-Means)
-        reindexNotice.setMessage('Переиндексация: 3/3. Кластеризация Тематических Столов...');
-        const clusterResult = this.clusterer.buildClusters(indexedFiles, this.settings.numberOfClusters);
-        
-        // 4. Apply Cluster IDs and Generate Names
-        indexedFiles.forEach(file => {
-            const clusterId = clusterResult.filePathToClusterId.get(file.path);
-            if (clusterId !== undefined) {
-                if (!file.metadata) file.metadata = {};
-                file.metadata.cluster_id = clusterId;
-            }
-        });
-        
-        let clusterNames: ClusterNameItem[] = [];
-        if (clusterResult.clusterCentroids.length > 0) {
-            reindexNotice.setMessage('Переиндексация: 3/3. Именование Кластеров (AI)...');
-            
-            // Get top terms for each centroid
-            const clustersWithTerms: { id: number, terms: string[], centroid: number[] }[] = clusterResult.clusterCentroids.map((centroid, index) => ({
-                id: index,
-                terms: this.clusterer.getTopTermsForCentroid(centroid, this.tfidfEngine, 7),
-                centroid: centroid,
-            })).filter(c => c.terms.length > 0);
-            
-            // Call AI for naming
-            const namesFromAI = await this.clusterer.generateClusterNames(clustersWithTerms.map(c => ({ id: c.id, terms: c.terms })));
 
-            // Merge AI names with terms
-            clusterNames = clustersWithTerms.map(c => {
-                const aiName = namesFromAI.find(n => n.id === c.id)?.name || `Тематический Стол ${c.id + 1}`;
-                return {
-                    id: c.id,
-                    name: aiName,
-                    topTerms: c.terms, // Save top terms here
-                }
-            });
-            
-            // Save names to settings
-            this.settings.clusterNames = clusterNames;
-            await this.settings.saveSettings();
-        } else {
-            this.settings.clusterNames = [];
-            await this.settings.saveSettings();
-        }
-
-        // 5. Finalize and Save Index
  		const stats = this.calculateStats(indexedFiles);
  		this.index = {
- 			version: '3.8.0',
+ 			version: '3.9.0',
  			indexed_at: new Date().toISOString(),
  			stats,
  			files: indexedFiles,
@@ -192,9 +140,35 @@
  		await this.saveIndex();
         reindexNotice.hide();
  		const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
- 		console.log(`Vault Cortex AI: Индексация завершена. Обработано ${indexedFiles.length} файлов за ${elapsed}с. Кластеров найдено: ${clusterResult.clusterCentroids.length}`);
- 		return this.index;
+ 		console.log(`Vault Cortex AI: Индексация завершена. Обработано ${indexedFiles.length} файлов за ${elapsed}с.`);
  	}
+
+    /**
+     * Applies cluster IDs to the files in the index after a clustering operation.
+     * @param filePathToClusterId A map from file paths to their new cluster IDs.
+     */
+    public async applyClusteringResult(filePathToClusterId: Map<string, number>): Promise<void> {
+        if (!this.index) {
+            console.error('[Indexer] Cannot apply clustering result: index not loaded.');
+            return;
+        }
+        
+        this.index.files.forEach(file => {
+            const clusterId = filePathToClusterId.get(file.path);
+            if (clusterId !== undefined) {
+                if (!file.metadata) file.metadata = {};
+                file.metadata.cluster_id = clusterId;
+            } else {
+                // Remove old cluster_id if the file is no longer in a cluster
+                if (file.metadata?.cluster_id !== undefined) {
+                    delete file.metadata.cluster_id;
+                }
+            }
+        });
+
+        await this.saveIndex();
+        console.log(`[Indexer] Результаты кластеризации применены к ${filePathToClusterId.size} файлам в индексе.`);
+    }
  
      /**
       * Creates an `IndexedFile` object for a single TFile, including its lexical vector.
@@ -208,7 +182,6 @@
              const metadata = this.extractMetadata(cache);
              const contentHash = this.calculateHash(content);
              
-             // The TFIDF vector can only be calculated reliably AFTER the corpus is processed.
              const lexicalVector = this.tfidfEngine.calculateVector(content) ?? undefined;
              
              return { 
@@ -246,17 +219,12 @@
              summary: fm.summary,
              processed_date: fm.processed_date,
              ai_model: fm.ai_model,
-             cluster_id: typeof fm.cluster_id === 'number' ? fm.cluster_id : undefined, // Include cluster_id if exists
+             cluster_id: typeof fm.cluster_id === 'number' ? fm.cluster_id : undefined,
          };
          Object.keys(metadata).forEach(key => { if (metadata[key as keyof FileMetadata] === undefined || metadata[key as keyof FileMetadata] === null) { delete metadata[key as keyof FileMetadata]; } });
          return Object.keys(metadata).length > 0 ? metadata : undefined;
      }
  	
-     /**
-      * Retrieves the count of unique terms found in the vault for the main taxonomy fields AND tags.
-      * This is used by the Taxonomic Workbench to display term popularity.
-      * @returns A promise resolving to a Map where keys are 'contentTypes', 'statuses', 'projects', 'tags' and values are Maps of terms to their file counts.
-      */
      async getTaxonomyTermCounts(): Promise<Map<'contentTypes' | 'statuses' | 'projects' | 'tags', Map<string, number>>> {
         if (!this.index) await this.loadIndex();
         if (!this.index) return new Map();
@@ -266,7 +234,7 @@
             ['contentTypes', new Map()],
             ['statuses', new Map()],
             ['projects', new Map()],
-            ['tags', new Map()], // NEW: Track tags
+            ['tags', new Map()],
         ]);
         
         const updateCount = (key: TermMapKey, term: string) => {
@@ -277,40 +245,15 @@
         this.index.files.forEach(file => {
             const metadata = file.metadata;
             if (!metadata) return;
-
-            // Content Type
-            if (metadata.content_type) {
-                updateCount('contentTypes', metadata.content_type);
-            }
-
-            // Status
-            if (metadata.status) {
-                updateCount('statuses', metadata.status);
-            }
-
-            // Project
-            if (metadata.project) {
-                updateCount('projects', metadata.project);
-            }
-            
-            // Tags (NEW)
-            if (metadata.tags) {
-                metadata.tags.forEach(tag => {
-                    updateCount('tags', tag); // Tags are already normalized strings
-                });
-            }
+            if (metadata.content_type) { updateCount('contentTypes', metadata.content_type); }
+            if (metadata.status) { updateCount('statuses', metadata.status); }
+            if (metadata.project) { updateCount('projects', metadata.project); }
+            if (metadata.tags) { metadata.tags.forEach(tag => { updateCount('tags', tag); }); }
         });
 
         return termCounts;
     }
 
-    /**
-     * [CRITICAL ARCHITECTURE] Updates the index *directly* after the AI has written frontmatter to the file.
-     * This bypasses the unreliable `metadata-changed` event dependency for core AI metadata.
-     * @param file The TFile that was just processed by the AI.
-     * @param vector The semantic embedding vector (if generated).
-     * @param metadata The FileMetadata object created by the AI (now without the temporary embedding field).
-     */
     async updateFileIndexAfterAI(file: TFile, vector: number[] | null, metadata: Partial<FileMetadata>): Promise<void> {
         if (!this.index) await this.loadIndex();
         if (!this.index) throw new Error('Не удалось загрузить индекс для обновления после AI-обработки.');
@@ -318,35 +261,21 @@
         const fileIndex = this.index.files.findIndex(f => f.path === file.path);
         const plainSenseId = metadata.sense_id ? (this.extractPlainSenseId(metadata.sense_id) || metadata.sense_id) : null;
 
-        if (plainSenseId && vector) {
-            this.index.embeddings[plainSenseId] = vector;
-        }
-
+        if (plainSenseId && vector) { this.index.embeddings[plainSenseId] = vector; }
         const newIndexedFile = await this.indexFile(file);
 
         if (newIndexedFile) {
-            // Merge the new AI metadata into the newly indexed file (which already has current stats and lexicalVector)
             newIndexedFile.metadata = { ...newIndexedFile.metadata, ...metadata };
-
-            if (fileIndex !== -1) {
-                this.index.files[fileIndex] = newIndexedFile; // Update existing
-            } else {
-                this.index.files.push(newIndexedFile); // Add new
-            }
+            if (fileIndex !== -1) { this.index.files[fileIndex] = newIndexedFile; } 
+            else { this.index.files.push(newIndexedFile); }
         } else if (fileIndex !== -1) {
-            this.index.files.splice(fileIndex, 1); // Remove if indexing failed
+            this.index.files.splice(fileIndex, 1);
         }
 
         this.index.stats = this.calculateStats(this.index.files);
         await this.saveIndex();
     }
  
-     /**
-      * Updates the metadata for a specific file in the index and saves the changes.
-      * This method is generally used for simpler updates or external triggers.
-      * @param filePath The path of the file to update.
-      * @param metadata The new metadata to merge with existing data.
-      */
  	async updateFileMetadata(filePath: string, metadata: FileMetadata): Promise<void> {
  		if (!this.index) await this.loadIndex();
  		if (!this.index) throw new Error('Не удалось загрузить индекс для обновления.');
@@ -376,33 +305,21 @@
  		await this.saveIndex();
  	}
  
-     /**
-      * Efficiently updates the index for a single file. Triggered on user-modified file events.
-      * @param file The `TFile` that has been modified.
-      */
      async updateSingleFileIndex(file: TFile): Promise<void> {
          if (!this.index) await this.loadIndex();
-         if (!this.index) {
-             console.error('[Indexer] Не удалось загрузить индекс для обновления.');
-             return;
-         }
+         if (!this.index) { console.error('[Indexer] Не удалось загрузить индекс для обновления.'); return; }
  
          const fileIndex = this.index.files.findIndex(f => f.path === file.path);
  
          if (this.shouldSkipFile(file)) {
-             if (fileIndex !== -1) {
-                 this.index.files.splice(fileIndex, 1); // Remove if it's now excluded
-             }
+             if (fileIndex !== -1) { this.index.files.splice(fileIndex, 1); }
          } else {
              const newIndexedData = await this.indexFile(file);
              if (newIndexedData) {
-                 if (fileIndex !== -1) {
-                     this.index.files[fileIndex] = newIndexedData; // Update existing
-                 } else {
-                     this.index.files.push(newIndexedData); // Add new
-                 }
+                 if (fileIndex !== -1) { this.index.files[fileIndex] = newIndexedData; } 
+                 else { this.index.files.push(newIndexedData); }
              } else if (fileIndex !== -1) {
-                 this.index.files.splice(fileIndex, 1); // Remove if indexing failed (e.g., YAML error)
+                 this.index.files.splice(fileIndex, 1);
              }
          }
  
@@ -410,13 +327,6 @@
          await this.saveIndex();
      }
  
-    /**
-     * Finds files lexically (term-based, TF-IDF) similar to a given source file path.
-     * @param sourceFilePath The path of the source file.
-     * @param threshold The minimum cosine similarity score to be considered a match (0.0 to 1.0).
-     * @param topN The maximum number of similar files to return.
-     * @returns A promise resolving to a sorted array of similar files and their similarity scores.
-     */
     async findLexicallySimilarFiles(sourceFilePath: string, threshold: number = 0.1, topN: number = 10): Promise<Array<{file: IndexedFile, similarity: number}>> {
         if (!this.index) await this.loadIndex();
         if (!this.index) return [];
@@ -432,9 +342,8 @@
 
         for (const file of this.index.files) {
             if (file.path === sourceFilePath || !file.lexicalVector) continue;
-
             const candidateVector = file.lexicalVector;
-            if (candidateVector.length !== targetVector.length) continue; // Should not happen if TFIDF state is consistent
+            if (candidateVector.length !== targetVector.length) continue;
 
             const similarity = this.cosineSimilarity(targetVector, candidateVector);
             if (similarity >= threshold) { similarities.push({ file, similarity }); }
@@ -444,13 +353,6 @@
         return similarities.slice(0, topN);
     }
 
-     /**
-      * Finds files semantically similar to a given sense_id by comparing embedding vectors.
-      * @param senseId The sense_id (can be a markdown link or plain) of the source file.
-      * @param threshold The minimum cosine similarity score to be considered a match.
-      * @param topN The maximum number of similar files to return.
-      * @returns A promise resolving to a sorted array of similar files and their similarity scores.
-      */
  	async findSimilarFiles(senseId: string, threshold: number = 0.75, topN: number = 10): Promise<Array<{file: IndexedFile, similarity: number}>> {
  		if (!this.index) await this.loadIndex();
          const plainSenseId = this.extractPlainSenseId(senseId) || senseId;
@@ -475,11 +377,6 @@
  		return similarities.slice(0, topN);
  	}
      
-     /**
-      * Finds groups of semantically similar files (duplicates) across the entire vault.
-      * @param threshold The cosine similarity threshold to group files.
-      * @returns A promise resolving to an array of duplicate groups.
-      */
      public async findDuplicateGroups(threshold: number): Promise<Array<{files: IndexedFile[], averageSimilarity: number}>> {
          if (!this.index) await this.loadIndex();
          if (!this.index) return [];
@@ -569,25 +466,13 @@
  		return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
  	}
  
-     /**
-      * Retrieves all files currently in the index. Loads from disk if not in memory.
-      * @returns A promise that resolves to an array of `IndexedFile` objects.
-      */
  	async getAllIndexedFiles(): Promise<IndexedFile[]> { if (!this.index) await this.loadIndex(); return this.index?.files || []; }
      
-     /**
-      * @returns The TFIDFEngine instance. Used by the Clusterer to get the vocabulary.
-      */
-     public getTFIDFEngine(): TFIDFEngine { return this.tfidfEngine; }
+ 	public getTFIDFEngine(): TFIDFEngine { return this.tfidfEngine; }
      
      private shouldSkipFile(file: TFile): boolean { return this.settings.excludeFolders.some((folder: string) => file.path.startsWith(folder)); }
      
-     /**
-      * Extracts the plain sense_id (e.g., "sid-...") from a markdown link format.
-      * @param senseId The raw sense_id string from frontmatter.
-      * @returns The plain sense_id or null if not found.
-      */
-     public extractPlainSenseId(senseId: string | undefined | null): string | null {
+ 	public extractPlainSenseId(senseId: string | undefined | null): string | null {
          if (!senseId) return null;
          if (senseId.startsWith('sid-')) return senseId;
          const match = senseId.match(/\[.*?\]\(obsidian:\/\/vault-cortex-ai\?action=similar&sense_id=(sid-.*?)\)/);
@@ -618,7 +503,7 @@
                      this.index.files.forEach(file => { file.modified = new Date(file.modified); file.created = new Date(file.created); });
                  }
              } else {
-                 this.index = { version: '3.8.0', indexed_at: new Date().toISOString(), stats: { total_files: 0, with_ai_metadata: 0, unique_tags: 0 }, files: [], embeddings: {} };
+                 this.index = { version: '3.9.0', indexed_at: new Date().toISOString(), stats: { total_files: 0, with_ai_metadata: 0, unique_tags: 0 }, files: [], embeddings: {} };
              }
          } catch (error) {
              console.error('Vault Cortex AI: Не удалось загрузить индекс:', error);
@@ -628,7 +513,7 @@
  
  	private async saveIndex(): Promise<void> { 
         if (!this.index) return; 
-        this.index.tfidfState = this.tfidfEngine.getState(); // Ensure state is always fresh before saving
+        this.index.tfidfState = this.tfidfEngine.getState();
         try { 
             await this.app.vault.adapter.write(this.indexPath, JSON.stringify(this.index, null, 2)); 
         } catch (error) { 

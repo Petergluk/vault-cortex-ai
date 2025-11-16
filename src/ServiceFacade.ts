@@ -1,11 +1,12 @@
 // vault-cortex-ai/src/ServiceFacade.ts
-// v1.0.0 @ 2025-11-16 07:25:00
+// v1.1.0 @ 2025-11-16 17:36:00
 /**
  * @file ServiceFacade.ts
  * @description Центральный фасад для всех ключевых сервисов плагина. Предоставляет единый, чистый интерфейс для выполнения команд.
  * @module ServiceFacade
  * 
  * @changelog
+ * - 1.1.0 (2025-11-16): [REFACTOR] Added `runFullReindexAndClustering` to orchestrate indexing and clustering. Now accepts plugin instance to save settings, solving SRP violation.
  * - 1.0.0 (2025-11-16): Initial creation. Centralizes access to Indexer, Engine, Deduplicator, Synthesizer, and MetaAnalysisService.
  */
 
@@ -18,6 +19,7 @@ import { ExactDeduplicator } from './deduplicator';
 import { MetaAnalysisService } from './MetaAnalysisService';
 import { FilePatcher, PatchableField } from './FilePatcher';
 import VaultCortex from './main';
+import { ClusteringService } from './ClusteringService';
 
 /**
  * @class ServiceFacade
@@ -25,6 +27,7 @@ import VaultCortex from './main';
  */
 export class ServiceFacade {
     private app: App;
+    private plugin: VaultCortex;
     private settings: VaultCortexSettings;
     
     // Core Services
@@ -34,69 +37,103 @@ export class ServiceFacade {
     public deduplicator: ExactDeduplicator;
     public metaAnalysisService: MetaAnalysisService;
     public patcher: FilePatcher;
+    public clusteringService: ClusteringService;
     
     // Utility references
     private getFilesFromFolder: (folder: TFolder) => TFile[];
 
-    constructor(plugin: VaultCortex, settings: VaultCortexSettings, getFilesFromFolder: (folder: TFolder) => TFile[]) {
+    constructor(plugin: VaultCortex, getFilesFromFolder: (folder: TFolder) => TFile[]) {
+        this.plugin = plugin;
         this.app = plugin.app;
-        this.settings = settings;
+        this.settings = plugin.settings;
         this.getFilesFromFolder = getFilesFromFolder;
 
-        // The Engine must be created before the Indexer and Synthesizer
-        this.engine = plugin.enrichmentEngine; // Already created in main.ts
-        
-        // Initialize Core Services (using plugin's existing instances)
+        this.engine = plugin.enrichmentEngine;
         this.indexer = plugin.indexer;
         this.synthesizer = plugin.synthesizer;
         this.deduplicator = plugin.deduplicator;
         this.metaAnalysisService = plugin.metaAnalysisService;
         this.patcher = plugin.patcher;
+        this.clusteringService = plugin.clusteringService;
     }
     
-    // --- COMMAND AND UI-TRIGGERED METHODS ---
-    
     /**
-     * Запускает Genesis Phase I (AI-Разведка) для всего хранилища.
+     * Запускает полный процесс переиндексации и кластеризации хранилища.
+     * @param force Принудительно запустить переиндексацию, даже если кэш уже загружен.
      */
+    public async runFullReindexAndClustering(force: boolean = false) {
+        // Step 1: Re-index the entire vault to get fresh lexical vectors.
+        await this.indexer.reindexVault(force);
+        const files = await this.indexer.getAllIndexedFiles();
+        if (files.length === 0) {
+            new Notice('В хранилище нет файлов для кластеризации.');
+            return;
+        }
+
+        // Step 2: Build clusters based on the indexed files.
+        const clusterNotice = new Notice('Кластеризация Тематических Столов...', 0);
+        const clusterResult = this.clusteringService.buildClusters(files, this.settings.numberOfClusters);
+        
+        if (clusterResult.clusterCentroids.length === 0) {
+            clusterNotice.hide();
+            new Notice('Кластеризация не была выполнена (недостаточно данных).');
+            return;
+        }
+
+        // Step 3: Get top terms for each cluster and then ask AI to name them.
+        clusterNotice.setMessage('Именование кластеров (AI)...');
+        const tfidfEngine = this.indexer.getTFIDFEngine();
+        
+        const clustersWithTerms = clusterResult.clusterCentroids.map((centroid, index) => ({
+            id: index,
+            terms: this.clusteringService.getTopTermsForCentroid(centroid, tfidfEngine, 7),
+        })).filter(c => c.terms.length > 0);
+        
+        const namesFromAI = await this.clusteringService.generateClusterNames(clustersWithTerms);
+
+        // Step 4: Merge AI names with locally generated top terms and save to settings.
+        const finalClusterNames = clustersWithTerms.map(c => {
+            const aiName = namesFromAI.find(n => n.id === c.id)?.name || `Тематический Стол ${c.id + 1}`;
+            return { id: c.id, name: aiName, topTerms: c.terms };
+        });
+        
+        this.plugin.settings.clusterNames = finalClusterNames;
+        await this.plugin.saveSettings();
+
+        // Step 5: Apply the cluster IDs back to the index.
+        await this.indexer.applyClusteringResult(clusterResult.filePathToClusterId);
+
+        clusterNotice.hide();
+        new Notice(`Переиндексация и кластеризация завершены. Найдено ${finalClusterNames.length} тематических столов.`);
+    }
+
     public async runScoutingAnalysisInVault() {
         const files = this.app.vault.getMarkdownFiles();
         if (files.length === 0) { new Notice('В хранилище нет файлов для анализа.'); return; }
         
-        // Отключаем словари для "Разведки"
         this.settings.useTaxonomyInAnalysis = false;
-        await this.app.saveData(this.settings);
+        await this.plugin.saveSettings();
         
         await this.engine.analyzeFiles(files);
         
-        // Переключаем на следующий этап и восстанавливаем настройку
         this.settings.genesisStage = 'scouted';
         this.settings.useTaxonomyInAnalysis = true; 
-        await this.app.saveData(this.settings);
+        await this.plugin.saveSettings();
     }
     
-    /**
-     * Запускает Genesis Phase III (Финальная Классификация) для всего хранилища.
-     */
     public async runFinalClassificationInVault() {
         const files = this.app.vault.getMarkdownFiles();
         if (files.length === 0) { new Notice('В хранилище нет файлов для классификации.'); return; }
         
-        // Включаем словари для "Финальной Классификации"
         this.settings.useTaxonomyInAnalysis = true; 
-        await this.app.saveData(this.settings);
+        await this.plugin.saveSettings();
         
         await this.engine.analyzeFiles(files);
         
-        // Переключаем на финальный этап
         this.settings.genesisStage = 'classified';
-        await this.app.saveData(this.settings);
+        await this.plugin.saveSettings();
     }
 
-    /**
-     * Запускает анализ для всех файлов в активной папке.
-     * @param folder Опциональный TFolder. Если не предоставлен, используется активная папка.
-     */
     public async runAnalysisInFolder(folder?: TFolder) {
         const targetFolder = folder ?? this.app.workspace.getActiveFile()?.parent ?? this.app.vault.getRoot();
         const files = this.getFilesFromFolder(targetFolder);
@@ -107,17 +144,10 @@ export class ServiceFacade {
         await this.engine.analyzeFiles(files);
     }
     
-    /**
-     * Запускает процесс унификации (MetaAnalysis Phase II) для всех трех словарей.
-     */
     public async runTaxonomyUnification() {
         await this.metaAnalysisService.unifyAllTaxonomies();
     }
     
-    /**
-     * Запускает AI-категоризацию (предложение по перемещению) для файлов в активной папке.
-     * @param folder Опциональный TFolder.
-     */
     public async runFileCategorization(folder?: TFolder) {
         const targetFolder = folder ?? this.app.workspace.getActiveFile()?.parent ?? this.app.vault.getRoot();
         const files = this.getFilesFromFolder(targetFolder);
@@ -125,9 +155,6 @@ export class ServiceFacade {
         await this.engine.categorizeFiles(files);
     }
     
-    /**
-     * Удаляет все метаданные VCAI из файлов в активной папке.
-     */
     public async cleanPluginMetadata(folder?: TFolder) {
         const targetFolder = folder ?? this.app.workspace.getActiveFile()?.parent; 
         if (!targetFolder) { new Notice('Не удалось определить текущую папку.'); return; }
@@ -149,13 +176,10 @@ export class ServiceFacade {
             }); 
             if (changed) cleanedCount++; 
         }
-        await this.indexer.reindexVault(true); // Forced reindex after mass removal
+        await this.runFullReindexAndClustering(true);
         new Notice(`Очищено ${cleanedCount} файлов.`);
     }
 
-    /**
-     * Пересчитывает все sense_id в хранилище (удаляет старые и запускает анализ).
-     */
     public async runSemanticRecalculation() {
         if (!confirm(`Вы уверены, что хотите пересчитать семантические отпечатки (sense_id) для ВСЕХ файлов в хранилище? Это может занять много времени и потратить токены API. Старые sense_id будут удалены.`)) {
             new Notice('Операция отменена.');
@@ -164,7 +188,6 @@ export class ServiceFacade {
         
         const files = this.app.vault.getMarkdownFiles();
         
-        // 1. Очистка старых данных
         for (const file of files) {
              await this.app.fileManager.processFrontMatter(file, (fm) => {
                  delete fm.sense_id;
@@ -173,13 +196,9 @@ export class ServiceFacade {
              });
         }
         
-        // 2. Запуск полного анализа
         await this.engine.analyzeFiles(files);
     }
     
-    /**
-     * Очищает старое поле 'embedding' из фронтматтера.
-     */
     public async cleanOldEmbeddings() {
         if (!confirm(`Вы уверены, что хотите удалить старое поле 'embedding' из ВСЕХ файлов в хранилище?`)) { return; }
         const files = this.app.vault.getMarkdownFiles(); let cleanedCount = 0;
@@ -191,16 +210,13 @@ export class ServiceFacade {
                 if (changed) cleanedCount++;
             } catch (e) { console.warn(`[Vault Cortex AI] Пропущен файл с некорректным YAML: ${file.path}.`); }
         }
-        await this.indexer.reindexVault();
+        await this.runFullReindexAndClustering(true);
         notice.hide();
         new Notice(`Очищено ${cleanedCount} файлов от старого поля 'embedding'.`);
     }
 
-    /**
-     * Общий метод для замены термина в таксономии.
-     */
     public async replaceTaxonomyTerm(field: PatchableField, oldTerm: string, newTerm: string) {
         await this.patcher.replaceTerm(field, oldTerm, newTerm);
-        await this.indexer.reindexVault();
+        await this.runFullReindexAndClustering(true);
     }
 }

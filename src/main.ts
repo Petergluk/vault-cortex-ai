@@ -1,14 +1,14 @@
 // vault-cortex-ai/src/main.ts
-// v7.9.1 @ 2025-11-16 07:55:00
+// v8.0.0 @ 2025-11-16 17:36:00
 /**
  * @file main.ts
  * @description Основной файл плагина, инициализирующий все модули, команды и интеграции с Obsidian. Роль: Фасад для всех сервисов.
  * @module main
  * 
  * @changelog
+ * - 8.0.0 (2025-11-16): [REFACTOR/FIX] Implemented ClusteringService and refactored ServiceFacade to orchestrate indexing and clustering, fixing critical startup bugs.
  * - 7.9.1 (2025-11-16): [FIX/CRITICAL] Восстановлен полный код файла, включая секции loadSettings и migrateFromYaml, которые были пропущены из-за ошибки.
  * - 7.9.0 (2025-11-16): [UX/FIX] Интегрировал `ProcessingDashboardView` в конструктор `DuplicateSynthesizer`. Добавлены `Notice` в методы поиска для улучшения UX.
- * - 7.8.0 (2025-11-16): [ARCHITECTURE] Рефакторинг: Вся логика команд вынесена в новый ServiceFacade. main.ts теперь является инициализатором и прокси.
  */
 
 import { App, Plugin, TFile, Notice, MarkdownPostProcessorContext, TFolder, WorkspaceLeaf, Modal, Menu, parseYaml, debounce } from 'obsidian';
@@ -18,7 +18,7 @@ import { AIEnrichmentEngine } from './engine';
 import { DuplicateSynthesizer } from './synthesizer'; 
 import { ExactDeduplicator } from './deduplicator';
 import { VaultCortexSettings, DEFAULT_SETTINGS } from './settings';
-import { PromptItem, DictionaryItem } from './defaults';
+import { DictionaryItem } from './defaults';
 import { VaultCortexSettingTab } from './settings-ui';
 import { DataManager } from './DataManager';
 import { ProcessingDashboardView, VIEW_TYPE_PROCESSING_DASHBOARD } from './dashboard';
@@ -26,6 +26,7 @@ import { AISidebarView, VIEW_TYPE_AI_SIDEBAR } from './AI_SidebarView';
 import { MetaAnalysisService } from './MetaAnalysisService';
 import { ServiceFacade } from './ServiceFacade'; 
 import { FilePatcher } from './FilePatcher'; 
+import { ClusteringService } from './ClusteringService';
 
 /**
  * @class VaultCortex
@@ -34,7 +35,7 @@ import { FilePatcher } from './FilePatcher';
 export default class VaultCortex extends Plugin {
 	settings: VaultCortexSettings;
     
-    // Core Services (now public for ServiceFacade)
+    // Core Services
 	indexer: VaultIndexer;
 	enrichmentEngine: AIEnrichmentEngine;
     synthesizer: DuplicateSynthesizer;
@@ -42,6 +43,7 @@ export default class VaultCortex extends Plugin {
     dataManager: DataManager;
     metaAnalysisService: MetaAnalysisService;
     patcher: FilePatcher; 
+    clusteringService: ClusteringService;
     
     // Facade
     public services: ServiceFacade;
@@ -51,18 +53,20 @@ export default class VaultCortex extends Plugin {
 		await this.loadSettings();
         await this.migrateFromYaml();
 
-        // 1. Initialize Core Dependencies
+        // 1. Initialize Core Dependencies (order matters)
         this.dataManager = new DataManager(this.app, this.settings);
         this.patcher = new FilePatcher(this.app);
+        // Indexer must be created before engine, but engine must be passed to indexer for some features.
+        // For now, indexer does not depend on engine anymore.
+        this.indexer = new VaultIndexer(this.app, this.settings); 
 		this.enrichmentEngine = new AIEnrichmentEngine(this.app, this.settings, this.dataManager, this.indexer, this.openDashboard.bind(this));
-		this.indexer = new VaultIndexer(this.app, this.settings, this.enrichmentEngine); 
-        // CRITICAL FIX: Pass openDashboard to Synthesizer for synthesis UX
         this.synthesizer = new DuplicateSynthesizer(this.app, this.settings, this.indexer, this.enrichmentEngine, this.openDashboard.bind(this));
         this.deduplicator = new ExactDeduplicator(this.app);
+        this.clusteringService = new ClusteringService(this.settings, this.enrichmentEngine);
         this.metaAnalysisService = new MetaAnalysisService(this.app, this.settings, this.indexer, this.dataManager, this.enrichmentEngine, this.openDashboard.bind(this));
-
+        
         // 2. Initialize Service Facade (the central command layer)
-        this.services = new ServiceFacade(this, this.settings, this.getFilesFromFolder.bind(this));
+        this.services = new ServiceFacade(this, this.getFilesFromFolder.bind(this));
 
 		this.registerView(VIEW_TYPE_VISUAL_BROWSER, (leaf) => new VisualNoteBrowser(leaf, this.settings, this.indexer, this.enrichmentEngine));
 		this.registerView(VIEW_TYPE_PROCESSING_DASHBOARD, (leaf) => new ProcessingDashboardView(leaf));
@@ -84,7 +88,7 @@ export default class VaultCortex extends Plugin {
 		this.addSettingTab(new VaultCortexSettingTab(this.app, this));
 		
 		this.app.workspace.onLayoutReady(async () => { 
-            await this.indexer.reindexVault(); 
+            await this.services.runFullReindexAndClustering(); 
             this.registerSidebarUpdateHandler();
         });
 	}
@@ -94,22 +98,17 @@ export default class VaultCortex extends Plugin {
             this.updateAISidebar(file);
         }));
         
-        // CRITICAL FIX: Only listen to metadata-changed for *user* modifications to re-index.
-        // AI-updates are handled directly by engine -> indexer.
         const debouncedIndexUpdate = debounce(async (file: TFile) => {
             await this.indexer.updateSingleFileIndex(file);
         }, 2000, true);
 
         this.registerEvent(this.app.metadataCache.on('changed', (file) => {
-            // Update sidebar immediately if the active file changes (UX)
             if (file === this.app.workspace.getActiveFile()) {
                 this.updateAISidebar(file);
             }
-            // Debounce re-indexing for files changed by the user or external means
             debouncedIndexUpdate(file);
         }));
         
-        // Initial load for the active file
         this.updateAISidebar(this.app.workspace.getActiveFile());
     }
     
@@ -133,7 +132,6 @@ export default class VaultCortex extends Plugin {
         return null;
     }
     
-    // UTILITY: Moved here to be a utility function for the Facade
     private getFilesFromFolder(folder: TFolder): TFile[] {
         const allFiles = this.app.vault.getMarkdownFiles();
         
@@ -201,7 +199,6 @@ export default class VaultCortex extends Plugin {
             if (params.action === 'similar' && params.sense_id) {
                 const activeFile = this.app.workspace.getActiveFile();
                 const sourceFileName = activeFile ? activeFile.basename : params.sense_id;
-
                 await this.showSimilarFilesInBrowser(sourceFileName, params.sense_id);
             } else {
                 new Notice(`Неизвестное действие для Vault Cortex AI: ${params.action}`);
@@ -221,7 +218,6 @@ export default class VaultCortex extends Plugin {
                     let button: HTMLButtonElement;
                     switch (action) {
                         case 'synthesize': 
-                            // Removed non-functional synthesize
                             button = this.createButton('🔀 Синтезировать', 'mod-cta mod-disabled', () => new Notice('Функция синтеза пока не реализована.')); 
                             break;
                         case 'keep': button = this.createButton('✅ Оставить все', '', () => this.services.synthesizer.keepGroupById(groupId)); break;
@@ -253,17 +249,12 @@ export default class VaultCortex extends Plugin {
         this.addCommand({ id: 'find-semantic-similar-to-current', name: 'AI: Найти похожие на текущий файл (Семантически)', callback: () => this.findSimilarToCurrentFile() });
         this.addCommand({ id: 'find-lexically-similar-notes', name: 'AI: Найти похожие на текущий файл (По терминам, Локально)', callback: () => this.findLexicallySimilarToCurrentFile() });
 
-		this.addCommand({ id: 'reindex-vault', name: 'Переиндексировать метаданные хранилища', callback: async () => { new Notice('Переиндексация хранилища...'); await this.services.indexer.reindexVault(true); new Notice('Переиндексация завершена.'); } });
+		this.addCommand({ id: 'reindex-vault', name: 'Переиндексировать и кластеризовать хранилище', callback: async () => { await this.services.runFullReindexAndClustering(true); } });
 		this.addCommand({ id: 'find-similar-notes', name: 'AI: Найти похожие заметки и создать отчет (Семантически)', callback: () => this.services.synthesizer.findAndReportDuplicates(0.85) });
         this.addCommand({ id: 'clean-old-embeddings', name: "AI: Очистить хранилище от старых 'embedding'", callback: () => this.services.cleanOldEmbeddings() });
         this.addCommand({ id: 'synthesize-notes', name: "AI: Синтезировать выбранные заметки", callback: () => { new Notice('Пожалуйста, используйте Visual Note Browser для выбора заметок и запуска синтеза.'); } });
 
-
-        this.addCommand({
-            id: 'recalculate-all-embeddings',
-            name: 'AI: Пересчитать все sense_id (семантически)',
-            callback: () => this.services.runSemanticRecalculation(),
-        });
+        this.addCommand({ id: 'recalculate-all-embeddings', name: 'AI: Пересчитать все sense_id (семантически)', callback: () => this.services.runSemanticRecalculation() });
 
         this.addCommand({
             id: 'reset-all-settings',
@@ -286,13 +277,9 @@ export default class VaultCortex extends Plugin {
         if (leaves.length > 0) {
             leaf = leaves[0];
         } else {
-            // Prefer the right sidebar for a persistent view
             leaf = workspace.getRightLeaf(false);
-            if (leaf) {
-                await leaf.setViewState({ type: VIEW_TYPE_AI_SIDEBAR, active: true });
-            }
+            if (leaf) { await leaf.setViewState({ type: VIEW_TYPE_AI_SIDEBAR, active: true }); }
         }
-
         if (leaf) {
             workspace.revealLeaf(leaf);
             this.updateAISidebar(this.app.workspace.getActiveFile());
@@ -324,7 +311,6 @@ export default class VaultCortex extends Plugin {
             await this.openVisualBrowser(null, true);
             const view = this.app.workspace.getLeavesOfType(VIEW_TYPE_VISUAL_BROWSER)[0]?.view;
             if (view instanceof VisualNoteBrowser) {
-                // UX Improvement: Pass the name of the file for a user-friendly special view title
                 await view.displaySimilarFiles(sourceFileName, similarFiles); 
             }
 
@@ -335,7 +321,6 @@ export default class VaultCortex extends Plugin {
         }
     }
 
-    // Facade Methods - Proxy for commands that need notice/file handling
     async findSimilarToCurrentFile() {
         const activeFile = this.app.workspace.getActiveFile(); if (!activeFile) { new Notice('Нет активного файла.'); return; }
         const cache = this.app.metadataCache.getFileCache(activeFile);
@@ -346,7 +331,7 @@ export default class VaultCortex extends Plugin {
         const plainSenseId = this.services.indexer.extractPlainSenseId(rawSenseId);
         if (!plainSenseId) { new Notice('Не удалось извлечь sense_id из метаданных.'); return; }
 
-        const notice = new Notice('Идет поиск похожих файлов (семантически)...', 0); // ADDED NOTICE
+        const notice = new Notice('Идет поиск похожих файлов (семантически)...', 0);
         try { 
             const similarFiles = await this.services.indexer.findSimilarFiles(plainSenseId); 
             notice.hide();
@@ -362,7 +347,7 @@ export default class VaultCortex extends Plugin {
         const activeFile = this.app.workspace.getActiveFile();
         if (!activeFile) { new Notice('Нет активного файла.'); return; }
         
-        const notice = new Notice('Идет поиск похожих файлов (по терминам, локально)...', 0); // ADDED NOTICE
+        const notice = new Notice('Идет поиск похожих файлов (по терминам, локально)...', 0);
         try { 
             const similarFiles = await this.services.indexer.findLexicallySimilarFiles(activeFile.path, 0.1, 15); 
             notice.hide();
@@ -395,7 +380,7 @@ export default class VaultCortex extends Plugin {
             
             if (savedData.qualityScale && Array.isArray(savedData.qualityScale)) {
                  savedData.qualityScale = savedData.qualityScale.map((item: any) => ({
-                    name: item.id,
+                    name: String(item.id),
                     description: `${item.name}: ${item.description}`.replace(/^:/, '').trim()
                 }));
             }
@@ -425,17 +410,7 @@ export default class VaultCortex extends Plugin {
     }
 }
 
-/**
- * @class SimilarFilesModal
- * @description A modal window to display a list of files similar to a source file.
- */
 export class SimilarFilesModal extends Modal {
-    /**
-     * @param app The Obsidian App instance.
-     * @param sourceFileName The name of the file used as the search source.
-     * @param similarFiles The array of similar files with their scores.
-     * @param searchType The type of search performed ('похожие по терминам' or 'семантически похожие').
-     */
     constructor(app: App, private sourceFileName: string, private similarFiles: Array<{file: IndexedFile, similarity: number}>, private searchType: 'похожие по терминам' | 'семантически похожие' = 'семантически похожие') { super(app); }
     
     onOpen() {
