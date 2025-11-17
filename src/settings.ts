@@ -1,24 +1,24 @@
 // vault-cortex-ai/src/settings.ts
-// v11.4.0 @ 2025-11-16 07:45:00
+// v12.0.0 @ 2025-11-19 15:00:00
 
 /**
  * @file settings.ts
- * @description Defines data structures, interfaces, and default values for the plugin's settings. This is the single source of truth for settings contracts.
+ * @description Defines data structures, interfaces, and default values for the plugin's settings.
  * @module settings
  * 
  * @changelog
- * - 11.4.0 (2025-11-16): [FEATURE/CLUSTERING] Added `topTerms` to `ClusterNameItem` to store and display keywords on cluster cards.
- * - 11.3.0 (2025-11-16): [FEATURE/CLUSTERING] Added `clusterNames` to store AI-generated names for "Thematic Tables".
- * - 11.2.0 (2025-11-16): [FEATURE] Added `numberOfClusters` setting for the new Lexical Clustering feature.
+ * - 12.0.0 (2025-11-19): [FEATURE/RELIABILITY] Replaced single `geminiApiKey` with an `apiKeys` array to support multi-key rotation and failover. Added `ApiKeyEntry` interface.
+ * - 11.5.0 (2025-11-16): [FEATURE/EXPERIMENT] Added `tokenizerMode` setting to allow user to choose between Unicode, Latin-only, and Cyrillic-only tokenization for clustering.
+ * - 11.4.0 (2025-11-16): [FEATURE/CLUSTERING] Added `topTerms` to `ClusterNameItem`.
  */
 
 import { DEFAULT_PROMPTS, DEFAULT_CONTENT_TYPES, DEFAULT_STATUSES, DEFAULT_PROJECTS, DEFAULT_QUALITY_SCALE } from './defaults';
 import { DictionaryItem, PromptItem } from './defaults';
 import { SortField } from './browser/types';
 
-// Interfaces
 export type GeminiModel = 'gemini-2.5-pro' | 'gemini-2.5-flash' | 'gemini-2.5-flash-latest' | 'gemini-2.5-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-flash-lite-preview';
 export type EmbeddingModel = 'gemini-embedding-001' | 'gemini-embedding-exp-03-07';
+export type TokenizerMode = 'unicode' | 'latin' | 'cyrillic';
 
 export const GEMINI_RATE_LIMITS: Record<GeminiModel, number> = {
     'gemini-2.5-pro': 2,
@@ -40,11 +40,25 @@ export type GenesisStage = 'initial' | 'scouted' | 'unified' | 'classified';
 export interface ClusterNameItem {
     id: number;
     name: string;
-    topTerms: string[]; // NEW: Ключевые слова для отображения на карточке
+    topTerms: string[];
+}
+
+/**
+ * @interface ApiKeyEntry
+ * @description Structure for storing a single named API key with its usage statistics.
+ */
+export interface ApiKeyEntry {
+    id: string; // Unique ID for React-like keying in UI
+    name: string;
+    key: string;
+    enabled: boolean;
+    successCount: number;
+    failureCount: number;
+    lastUsed: number; // timestamp
 }
 
 export interface VaultCortexSettings {
-    geminiApiKey: string;
+    apiKeys: ApiKeyEntry[];
     excludeFolders: string[];
     contentTypes: DictionaryItem[];
     statuses: DictionaryItem[];
@@ -66,14 +80,16 @@ export interface VaultCortexSettings {
     browserDefaultSortOrder: SortField;
     yamlMigrationCompleted: boolean;
     debugModeEnabled: boolean;
-    genesisStage: GenesisStage; // Tracks the state of the Genesis Workbench process
-    numberOfClusters: number; // The number of clusters for K-Means
-    clusterNames: ClusterNameItem[]; // Storage for AI-generated cluster names
+    genesisStage: GenesisStage;
+    numberOfClusters: number;
+    clusterNames: ClusterNameItem[];
+    tokenizerMode: TokenizerMode;
+    geminiApiKey?: string; // For migration purposes, will be removed later
     [key: string]: any;
 }
 
 export const DEFAULT_SETTINGS: VaultCortexSettings = {
-    geminiApiKey: '',
+    apiKeys: [],
     excludeFolders: ['.obsidian', '.trash', '_archive', '_VCAI_Debug_Logs'],
     contentTypes: DEFAULT_CONTENT_TYPES,
     statuses: DEFAULT_STATUSES,
@@ -98,4 +114,5 @@ export const DEFAULT_SETTINGS: VaultCortexSettings = {
     genesisStage: 'initial',
     numberOfClusters: 15,
     clusterNames: [], 
+    tokenizerMode: 'unicode',
 };

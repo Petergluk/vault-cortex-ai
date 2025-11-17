@@ -1,14 +1,14 @@
 // vault-cortex-ai/src/FilePatcher.ts
-// v1.2.2 @ 2025-11-16 07:25:00
+// v1.3.0 @ 2025-11-18 11:30:00
 /**
  * @file FilePatcher.ts
  * @description A dedicated service for safely performing batch updates to the frontmatter of files in the vault.
  * @module FilePatcher
  * 
  * @changelog
+ * - 1.3.0 (2025-11-18): [FEATURE/PERFORMANCE] Implemented parallel processing with concurrency control (CONCURRENCY=10) in replaceTerm to dramatically speed up batch updates across the vault.
  * - 1.2.2 (2025-11-16): [REFACTOR] Exported replaceTerm to a facade method to decouple the logic from settings UI.
  * - 1.2.1 (2025-11-16): [ARCHITECTURE] Exported PatchableField type as a contract for other modules (e.g., settings-editors).
- * - 1.2.0 (2025-11-16): [FIX/RELIABILITY] Updated `replaceTerm` to handle fields that might be arrays (like tags) or strings, ensuring robust frontmatter manipulation for the Taxonomic Workbench Merge feature. Added 'tags' to PatchableField.
  */
 
 import { App, Notice, TFile } from 'obsidian';
@@ -21,81 +21,111 @@ export type PatchableField = 'content_type' | 'status' | 'project' | 'tags';
  */
 export class FilePatcher {
     constructor(private app: App) {}
+    
+    private normalizeTerm(term: string): string {
+        return term.toLowerCase().trim().replace(/^#/, '');
+    }
+
+    private sleep(ms: number): Promise<void> { return new Promise(resolve => setTimeout(resolve, ms)); }
 
     /**
      * Replaces a specific term in a given frontmatter field across all markdown files in the vault.
      * 
-     * Handles string fields (content_type, status, project) and string array fields (tags)
-     * by replacing the `oldTerm` with the `newTerm`.
+     * Uses parallel processing with controlled concurrency to improve performance on large vaults.
      * 
      * @param field The frontmatter key to target ('content_type', 'status', 'project', 'tags').
      * @param oldTerm The value to be replaced.
      * @param newTerm The new value to set.
      * @returns A promise that resolves with the number of files that were modified.
-     * 
-     * @example
-     * // To merge 'статья' into 'Статья' for the 'content_type' field
-     * const patcher = new FilePatcher(this.app);
-     * const count = await patcher.replaceTerm('content_type', 'статья', 'Статья');
-     * new Notice(`Successfully updated ${count} files.`);
      */
     public async replaceTerm(field: PatchableField, oldTerm: string, newTerm: string): Promise<number> {
         const files = this.app.vault.getMarkdownFiles();
         let changedCount = 0;
-        const notice = new Notice(`Обновление терминов...`, 0);
-        const normalizeTerm = (term: string) => term.toLowerCase().trim().replace(/^#/, '');
+        const totalFiles = files.length;
+        let processedCount = 0;
+        
+        const notice = new Notice(`Обновление терминов... 0 из ${totalFiles}`, 0);
+        
+        const CONCURRENCY = 10; // Максимальное количество одновременно обрабатываемых файлов
+        const normalizedOldTerm = this.normalizeTerm(oldTerm);
+        const normalizedNewTerm = this.normalizeTerm(newTerm);
 
-        const normalizedOldTerm = normalizeTerm(oldTerm);
-        const normalizedNewTerm = normalizeTerm(newTerm);
+        // Функция для обработки одного файла
+        const processFile = async (file: TFile): Promise<boolean> => {
+            let fileChanged = false;
+
+            try {
+                await this.app.fileManager.processFrontMatter(file, (fm) => {
+                    const fieldValue = fm[field];
+
+                    if (typeof fieldValue === 'string') {
+                        // Handles fields like 'content_type', 'status', 'project'
+                        if (this.normalizeTerm(fieldValue) === normalizedOldTerm) {
+                            fm[field] = newTerm; // Use the provided newTerm string
+                            fileChanged = true;
+                        }
+                    } else if (Array.isArray(fieldValue)) {
+                        // Handles fields like 'tags' (or any other array)
+                        const initialLength = fieldValue.length;
+                        
+                        // 1. Remove all instances of the old term (case-insensitive)
+                        const filtered = fieldValue.filter(item => this.normalizeTerm(item) !== normalizedOldTerm);
+                        
+                        // 2. Add the new term if it was present and not already in the filtered list
+                        const wasPresent = initialLength !== filtered.length;
+                        const isAlreadyPresent = filtered.some(item => this.normalizeTerm(item) === normalizedNewTerm);
+                        
+                        if (wasPresent && normalizedNewTerm && !isAlreadyPresent) {
+                            filtered.push(newTerm);
+                        }
+                        
+                        if (initialLength !== filtered.length || (wasPresent && normalizedNewTerm && !isAlreadyPresent)) {
+                            fm[field] = filtered;
+                            fileChanged = true;
+                        }
+                    }
+                });
+
+                return fileChanged;
+            } catch (e) {
+                // Log YAML parsing errors but continue the process
+                console.warn(`[FilePatcher] Пропущен файл с некорректным YAML: ${file.path}. Ошибка: ${(e as Error).message}`);
+                return false;
+            }
+        };
+
+        // Настройка пула параллельных задач
+        const queue: TFile[] = [...files];
+        const activeTasks: Promise<void>[] = [];
 
         try {
-            for (let i = 0; i < files.length; i++) {
-                const file = files[i];
-                let fileChanged = false;
+            while (processedCount < totalFiles || activeTasks.length > 0) {
+                // Запуск новых задач
+                while (activeTasks.length < CONCURRENCY && queue.length > 0) {
+                    const file = queue.shift()!;
+                    const task = processFile(file).then(isChanged => {
+                        processedCount++;
+                        if (isChanged) changedCount++;
+                        
+                        // Обновляем Notice после каждой завершенной задачи
+                        notice.setMessage(`Обновление терминов... ${processedCount} из ${totalFiles}`);
 
-                // Update progress notice periodically to avoid flickering
-                if (i % 50 === 0) {
-                    notice.setMessage(`Обработка файла ${i + 1} из ${files.length}...`);
+                        // Удаляем завершенную задачу из активного списка
+                        activeTasks.splice(activeTasks.findIndex(t => t === task), 1);
+                    }).catch(error => {
+                        processedCount++;
+                        // Обработка ошибок в потоке
+                        activeTasks.splice(activeTasks.findIndex(t => t === task), 1);
+                        console.error('[FilePatcher] Error in parallel task:', error);
+                    });
+                    activeTasks.push(task);
                 }
 
-                try {
-                    await this.app.fileManager.processFrontMatter(file, (fm) => {
-                        const fieldValue = fm[field];
-
-                        if (typeof fieldValue === 'string') {
-                            // Handles fields like 'content_type', 'status', 'project'
-                            if (normalizeTerm(fieldValue) === normalizedOldTerm) {
-                                fm[field] = newTerm; // Use the provided newTerm string
-                                fileChanged = true;
-                            }
-                        } else if (Array.isArray(fieldValue)) {
-                            // Handles fields like 'tags' (or any other array)
-                            const initialLength = fieldValue.length;
-                            
-                            // 1. Remove all instances of the old term (case-insensitive)
-                            const filtered = fieldValue.filter(item => normalizeTerm(item) !== normalizedOldTerm);
-                            
-                            // 2. Add the new term if it was present and not already in the filtered list
-                            const wasPresent = initialLength !== filtered.length;
-                            const isAlreadyPresent = filtered.some(item => normalizeTerm(item) === normalizedNewTerm);
-                            
-                            if (wasPresent && normalizedNewTerm && !isAlreadyPresent) {
-                                filtered.push(newTerm);
-                            }
-                            
-                            if (initialLength !== filtered.length) {
-                                fm[field] = filtered;
-                                fileChanged = true;
-                            }
-                        }
-                    });
-
-                    if (fileChanged) {
-                        changedCount++;
-                    }
-                } catch (e) {
-                    // Log YAML parsing errors but continue the process
-                    console.warn(`[FilePatcher] Пропущен файл с некорректным YAML: ${file.path}. Ошибка: ${(e as Error).message}`);
+                // Ждем завершения хотя бы одной задачи, если активные задачи еще есть
+                if (activeTasks.length > 0) {
+                    await Promise.race(activeTasks);
+                } else if (queue.length === 0) {
+                    break; // Все задачи завершены
                 }
             }
         } catch (error) {

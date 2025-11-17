@@ -1,14 +1,14 @@
 // vault-cortex-ai/src/browser/view.ts
-// v9.4.2 @ 2025-11-16 19:15:00
+// v9.5.0 @ 2025-11-20 11:00:00
 /**
  * @file view.ts
  * @description The main ItemView class for the Visual Note Browser. It coordinates the state manager and renderer.
  * @module browser/view
  * 
  * @changelog
- * - 9.4.2 (2025-11-16): [FIX/REGRESSION] Passed `stateManager.state` to `renderNoteCard` to fix the critical `ReferenceError: state is not defined` bug.
- * - 9.4.1 (2025-11-16): [REFACTOR] Optimized cluster card rendering by passing the full ClusterGroup object instead of just the ID, avoiding a redundant lookup.
- * - 9.4.0 (2025-11-16): [FEATURE/SYNTHESIS] Implemented `synthesizeSelected` method to trigger the AI synthesis process for selected files.
+ * - 9.5.0 (2025-11-20): [FEATURE/SYNC] Implemented automatic data reload on global index updates to ensure the browser is always in sync with the vault state.
+ * - 9.4.6 (2025-11-19): [FIX/UX] Replaced synchronous `confirm()` with asynchronous `UXDialogs.confirm()` to prevent UI blocking on delete operations.
+ * - 9.4.5 (2025-11-18): [FIX/CRITICAL] Updated EventEmitter import to VaultCortexEventEmitter to resolve bundler conflict.
  */
 
 import { App, ItemView, TFile, WorkspaceLeaf, Notice, MarkdownRenderer } from 'obsidian';
@@ -20,6 +20,9 @@ import { BrowserRenderer } from './renderer';
 import { BrowserStateManager, ClusterGroup } from './state';
 import { QualityScoreEditModal } from './modals';
 import { VIEW_TYPE_VISUAL_BROWSER, BrowserState } from './types';
+import VaultCortex from '../main';
+import { VaultCortexEventEmitter } from '../utils/EventEmitter';
+import { UXDialogs } from '../utils/UXDialogs';
 
 export { VIEW_TYPE_VISUAL_BROWSER };
 
@@ -31,6 +34,7 @@ export class VisualNoteBrowser extends ItemView {
     private settings: VaultCortexSettings;
     private indexer: VaultIndexer;
     private engine: AIEnrichmentEngine;
+    private events: VaultCortexEventEmitter;
     
     private renderer: BrowserRenderer;
     private stateManager: BrowserStateManager;
@@ -42,12 +46,25 @@ export class VisualNoteBrowser extends ItemView {
     private expandedContentCache: Map<string, string> = new Map();
     private readonly EXPANDED_CONTENT_CACHE_LIMIT = 20;
 
-    constructor(leaf: WorkspaceLeaf, settings: VaultCortexSettings, indexer: VaultIndexer, engine: AIEnrichmentEngine) {
+    constructor(leaf: WorkspaceLeaf, settings: VaultCortexSettings, indexer: VaultIndexer, engine: AIEnrichmentEngine, events: VaultCortexEventEmitter) {
         super(leaf);
         this.settings = settings;
         this.indexer = indexer;
         this.engine = engine;
+        this.events = events;
         this.stateManager = new BrowserStateManager(settings);
+        this.registerIndexUpdateListener();
+    }
+    
+    private registerIndexUpdateListener() {
+        this.events.on(VaultCortex.EVENT_INDEX_UPDATED, this.handleIndexUpdate);
+    }
+    
+    private handleIndexUpdate = async () => {
+        // Запускаем полную перезагрузку данных и рендер для актуальности
+        await this.loadInitialData(false); 
+        this.renderAll();
+        this.app.workspace.trigger('layout-change');
     }
 
     getViewType(): string { return VIEW_TYPE_VISUAL_BROWSER; }
@@ -68,6 +85,10 @@ export class VisualNoteBrowser extends ItemView {
         this.renderer.buildLayout();
         this.renderer.renderFilters(this.stateManager.state, { contentTypes: [], statuses: [], projects: [] }, this.handleStateChange.bind(this));
         await this.loadInitialData();
+    }
+    
+    onClose() {
+        this.events.off(VaultCortex.EVENT_INDEX_UPDATED, this.handleIndexUpdate);
     }
 
     async setFolder(folderPath: string | null) {
@@ -112,12 +133,21 @@ export class VisualNoteBrowser extends ItemView {
         }
     }
 
-    async loadInitialData() {
-        const notice = new Notice('Загрузка данных браузера...', 0);
+    async loadInitialData(showNotice: boolean = true) {
+        if (showNotice) {
+            new Notice('Загрузка данных браузера...', 0);
+        }
         const allFiles = await this.indexer.getAllIndexedFiles();
         this.stateManager.setAllFiles(allFiles);
-        notice.hide();
-        await this.setFolder(null);
+        if (showNotice) {
+            this.app.workspace.trigger('layout-change'); // Force update sidebar/views to hide notice
+            this.app.workspace.getLeavesOfType(VIEW_TYPE_VISUAL_BROWSER).forEach(leaf => {
+                if (leaf.view === this) {
+                    (leaf.view as VisualNoteBrowser).renderAll();
+                }
+            });
+            new Notice('Данные браузера загружены.');
+        }
     }
 
     private handleStateChange(key: keyof BrowserState, value: any) {
@@ -248,7 +278,7 @@ export class VisualNoteBrowser extends ItemView {
     }
 
     private renderFeedItem(file: IndexedFile) {
-        this.renderer.renderNoteFeedItem(file, this.stateManager.selectedFiles.has(file.path), {
+        this.renderer.renderFeedItem(file, this.stateManager.selectedFiles.has(file.path), {
             onSelectionChange: this.handleFileSelection.bind(this),
             onOpen: () => {
                 const targetFile = this.app.vault.getAbstractFileByPath(file.path);
@@ -380,9 +410,15 @@ export class VisualNoteBrowser extends ItemView {
             new Notice('Файлы не выбраны.');
             return;
         }
-        if (!confirm(`Вы уверены, что хотите удалить ${this.stateManager.selectedFiles.size} файлов?`)) {
-            return;
-        }
+        const confirmed = await UXDialogs.confirm(
+            this.app, 
+            'Удаление файлов',
+            `Вы уверены, что хотите удалить ${this.stateManager.selectedFiles.size} файлов?`,
+            true
+        );
+
+        if (!confirmed) return;
+
         let deletedCount = 0;
         for (const path of this.stateManager.selectedFiles) {
             const file = this.app.vault.getAbstractFileByPath(path);
@@ -408,21 +444,25 @@ export class VisualNoteBrowser extends ItemView {
             new Notice(`Файл не найден: ${file.path}`);
             return;
         }
+        
+        if (suggestedPath.includes('..') || suggestedPath.startsWith('/')) {
+             new Notice(`Ошибка безопасности: Недопустимый путь "${suggestedPath}"`);
+             return;
+        }
 
         const newPath = `${suggestedPath}/${targetFile.name}`;
         try {
             if (!await this.app.vault.adapter.exists(suggestedPath)) {
                 await this.app.vault.createFolder(suggestedPath);
             }
+            
             await this.app.fileManager.renameFile(targetFile, newPath);
 
-            setTimeout(async () => {
-                const movedFile = this.app.vault.getAbstractFileByPath(newPath);
-                if (movedFile instanceof TFile) {
-                    await this.app.fileManager.processFrontMatter(movedFile, fm => delete fm.suggested_path);
-                }
-            }, 500);
-
+            const movedFile = this.app.vault.getAbstractFileByPath(newPath);
+            if (movedFile instanceof TFile) {
+                await this.app.fileManager.processFrontMatter(movedFile, fm => delete fm.suggested_path);
+            }
+            
             new Notice(`Файл перемещен в ${suggestedPath}`);
         } catch (error) {
             new Notice(`Ошибка перемещения: ${(error as Error).message}`);

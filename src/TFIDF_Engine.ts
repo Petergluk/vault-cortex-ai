@@ -1,19 +1,19 @@
 // vault-cortex-ai/src/TFIDF_Engine.ts
-// v1.2.1 @ 2025-11-16 19:40:00
+// v2.1.0 @ 2025-11-20 15:00:00
 /**
  * @file TFIDF_Engine.ts
- * @description Implements a Term Frequency-Inverse Document Frequency (TF-IDF) vectorizer. This engine analyzes a corpus of documents to create lexical vectors, enabling fast, local similarity searches.
+ * @description Implements a Term Frequency-Inverse Document Frequency (TF-IDF) vectorizer.
  * @module TFIDF_Engine
  * 
  * @changelog
- * - 1.2.1 (2025-11-16): [FIX/CRITICAL] Replaced the non-Cyrillic-aware `\w+` regex with a Unicode-aware `\p{L}+` regex in `tokenize`. This fixes the root cause of incorrect clustering based on Latin-only keywords.
- * - 1.2.0 (2025-11-16): [FIX/LOGIC] Improved `tokenize` to filter out short words (less than 3 chars) to significantly improve cluster quality by removing noise.
- * - 1.1.0 (2025-11-16): [FIX/CRITICAL] Added `_stripFrontmatter` method to `tokenize` to prevent metadata keys from polluting the TF-IDF vocabulary.
+ * - 2.1.0 (2025-11-20): [REFACTOR/DRY] Centralized the stop words list by importing it from `core/stopwords.ts`.
+ * - 2.0.1 (2025-11-20): [FIX/REGRESSION] Restored the full, expanded list of Russian stop words that was accidentally removed.
+ * - 2.0.0 (2025-11-20): [FEATURE/PERFORMANCE] Offloaded heavy corpus processing to a Web Worker to prevent UI freezing.
  */
 
-const RUSSIAN_STOP_WORDS = new Set([
-    'и', 'в', 'во', 'не', 'что', 'он', 'на', 'я', 'с', 'со', 'как', 'а', 'то', 'все', 'она', 'так', 'его', 'но', 'да', 'ты', 'к', 'у', 'же', 'вы', 'за', 'бы', 'по', 'только', 'ее', 'мне', 'было', 'вот', 'от', 'меня', 'еще', 'нет', 'о', 'из', 'ему', 'теперь', 'когда', 'даже', 'ну', 'вдруг', 'ли', 'если', 'уже', 'или', 'ни', 'быть', 'был', 'него', 'до', 'вас', 'нибудь', 'опять', 'уж', 'вам', 'ведь', 'там', 'потом', 'себя', 'ничего', 'ей', 'может', 'они', 'тут', 'где', 'есть', 'надо', 'ней', 'для', 'мы', 'тебя', 'их', 'чем', 'была', 'сам', 'чтоб', 'без', 'будто', 'чего', 'раз', 'тоже', 'себе', 'под', 'будет', 'ж', 'тогда', 'кто', 'этот', 'того', 'потому', 'этого', 'какой', 'совсем', 'ним', 'здесь', 'этом', 'один', 'почти', 'мой', 'тем', 'чтобы', 'нее', 'сейчас', 'были', 'куда', 'зачем', 'всех', 'никогда', 'можно', 'при', 'наконец', 'два', 'об', 'другой', 'хоть', 'после', 'над', 'больше', 'тот', 'через', 'эти', 'нас', 'про', 'всего', 'них', 'какая', 'много', 'разве', 'три', 'эту', 'моя', 'впрочем', 'хорошо', 'свою', 'этой', 'перед', 'иногда', 'лучше', 'чуть', 'том', 'нельзя', 'такой', 'им', 'более', 'всегда', 'конечно', 'всю', 'между'
-]);
+import { TokenizerMode } from './settings';
+import TfidfWorker from './workers/tfidf.worker?worker';
+import { RUSSIAN_STOP_WORDS } from './core/stopwords';
 
 export interface TFIDFState {
     vocabulary: [string, number][];
@@ -24,6 +24,11 @@ export class TFIDFEngine {
     private vocabulary: Map<string, number> = new Map();
     private idf: Map<string, number> = new Map();
     private isInitialized = false;
+    private tokenizerMode: TokenizerMode = 'unicode';
+
+    public setTokenizerMode(mode: TokenizerMode) {
+        this.tokenizerMode = mode;
+    }
 
     private _stripFrontmatter(content: string): string {
         const yamlRegex = /^---\s*[\s\S]*?---\s*/;
@@ -34,43 +39,66 @@ export class TFIDFEngine {
         if (!text) return [];
         const cleanContent = this._stripFrontmatter(text);
         
-        // FIX: Use Unicode-aware regex `\p{L}` to match letters from any language (including Cyrillic).
-        // The `u` flag is essential for this to work.
-        const words = cleanContent.toLowerCase().match(/\p{L}+/gu);
+        let regex: RegExp;
+        switch (this.tokenizerMode) {
+            case 'latin':
+                regex = /[a-zA-Z]+/g;
+                break;
+            case 'cyrillic':
+                regex = /[а-яА-ЯёЁ]+/g;
+                break;
+            case 'unicode':
+            default:
+                regex = /\p{L}+/gu;
+                break;
+        }
+
+        const words = cleanContent.toLowerCase().match(regex);
 
         return words?.filter(word => 
-                word.length >= 3 && // Filter out very short words
+                word.length >= 3 &&
                 !RUSSIAN_STOP_WORDS.has(word) && 
                 isNaN(parseInt(word))
             ) || [];
     }
 
-    public processCorpus(documents: { content: string }[]): void {
-        const docCount = documents.length;
-        if (docCount === 0) return;
-
-        const docFrequencies: Map<string, number> = new Map();
-        const allWords = new Set<string>();
-
-        for (const doc of documents) {
-            const tokens = this.tokenize(doc.content);
-            const uniqueTokensInDoc = new Set(tokens);
-            for (const token of uniqueTokensInDoc) {
-                docFrequencies.set(token, (docFrequencies.get(token) || 0) + 1);
-                allWords.add(token);
+    /**
+     * @description Processes a corpus of documents in a Web Worker to build the vocabulary and IDF scores without blocking the UI.
+     * @param { { content: string }[] } documents - An array of documents to process.
+     * @returns {Promise<void>} A promise that resolves when processing is complete.
+     * @example
+     * // const docs = files.map(f => ({ content: f.content }));
+     * // await tfidfEngine.processCorpus(docs);
+     */
+    public async processCorpus(documents: { content: string }[]): Promise<void> {
+        return new Promise((resolve, reject) => {
+            if (documents.length === 0) {
+                this.isInitialized = false;
+                return resolve();
             }
-        }
 
-        this.vocabulary = new Map(Array.from(allWords).map((word, index) => [word, index]));
-        
-        this.idf = new Map();
-        for (const word of this.vocabulary.keys()) {
-            const df = docFrequencies.get(word) || 0;
-            const idfScore = Math.log((docCount + 1) / (df + 1)) + 1;
-            this.idf.set(word, idfScore);
-        }
+            const worker = new TfidfWorker();
+            
+            worker.onmessage = (event) => {
+                const { success, payload, error } = event.data;
+                if (success) {
+                    this.vocabulary = new Map(payload.vocabulary);
+                    this.idf = new Map(payload.idf);
+                    this.isInitialized = true;
+                    resolve();
+                } else {
+                    reject(new Error(error));
+                }
+                worker.terminate();
+            };
 
-        this.isInitialized = true;
+            worker.onerror = (event) => {
+                reject(new Error(`TF-IDF Worker error: ${event.message}`));
+                worker.terminate();
+            };
+
+            worker.postMessage({ documents, tokenizerMode: this.tokenizerMode });
+        });
     }
 
     public calculateVector(content: string): number[] | null {

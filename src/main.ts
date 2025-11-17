@@ -1,14 +1,14 @@
 // vault-cortex-ai/src/main.ts
-// v8.0.2 @ 2025-11-16 20:10:00
+// v9.1.0 @ 2025-11-21 16:00:00
 /**
  * @file main.ts
  * @description Основной файл плагина, инициализирующий все модули, команды и интеграции с Obsidian.
  * @module main
  * 
  * @changelog
- * - 8.0.2 (2025-11-16): [FIX] The 'reindex-vault' command now correctly forces re-indexing to ensure tokenization changes are always applied.
- * - 8.0.1 (2025-11-16): [FIX] Patched `loadSettings` to intelligently merge default prompts.
- * - 8.0.0 (2025-11-16): [REFACTOR/FIX] Implemented ClusteringService and refactored ServiceFacade.
+ * - 9.1.0 (2025-11-21): [FIX/STABILITY] Ensured settings are fully loaded before initializing dependent services to prevent race conditions (e.g., with KeyManager). Renamed command to "Таксономификация".
+ * - 9.0.1 (2025-11-19): [FIX/CRITICAL] Restored the `SimilarFilesModal` class that was mistakenly removed, fixing a critical runtime error.
+ * - 9.0.0 (2025-11-19): [FEATURE/RELIABILITY] Implemented multi-key management system. Initialized KeyManager and added migration logic for old single API key.
  */
 
 import { App, Plugin, TFile, Notice, MarkdownPostProcessorContext, TFolder, WorkspaceLeaf, Modal, Menu, debounce } from 'obsidian';
@@ -17,7 +17,7 @@ import { VisualNoteBrowser, VIEW_TYPE_VISUAL_BROWSER } from './browser/view';
 import { AIEnrichmentEngine } from './engine';
 import { DuplicateSynthesizer } from './synthesizer'; 
 import { ExactDeduplicator } from './deduplicator';
-import { VaultCortexSettings, DEFAULT_SETTINGS } from './settings';
+import { VaultCortexSettings, DEFAULT_SETTINGS, ApiKeyEntry } from './settings';
 import { DictionaryItem, DEFAULT_PROMPTS } from './defaults';
 import { VaultCortexSettingTab } from './settings-ui';
 import { DataManager } from './DataManager';
@@ -27,6 +27,9 @@ import { MetaAnalysisService } from './MetaAnalysisService';
 import { ServiceFacade } from './ServiceFacade'; 
 import { FilePatcher } from './FilePatcher'; 
 import { ClusteringService } from './ClusteringService';
+import { UXDialogs } from './utils/UXDialogs';
+import { VaultCortexEventEmitter } from './utils/EventEmitter';
+import { KeyManager } from './KeyManager';
 
 export default class VaultCortex extends Plugin {
 	settings: VaultCortexSettings;
@@ -39,35 +42,29 @@ export default class VaultCortex extends Plugin {
     metaAnalysisService: MetaAnalysisService;
     patcher: FilePatcher; 
     clusteringService: ClusteringService;
+    keyManager: KeyManager;
     
     public services: ServiceFacade;
+    public events: VaultCortexEventEmitter;
+    
+    private debouncedIndexUpdate: ((file: TFile) => void) | null = null;
 
 	async onload() {
 		console.log('Vault Cortex AI: Загрузка плагина...');
 		await this.loadSettings();
-        await this.migrateFromYaml();
-
-        this.dataManager = new DataManager(this.app, this.settings);
-        this.patcher = new FilePatcher(this.app);
-        this.indexer = new VaultIndexer(this.app, this.settings); 
-		this.enrichmentEngine = new AIEnrichmentEngine(this.app, this.settings, this.dataManager, this.indexer, this.openDashboard.bind(this));
-        this.synthesizer = new DuplicateSynthesizer(this.app, this.settings, this.indexer, this.enrichmentEngine, this.openDashboard.bind(this));
-        this.deduplicator = new ExactDeduplicator(this.app);
-        this.clusteringService = new ClusteringService(this.settings, this.enrichmentEngine);
-        this.metaAnalysisService = new MetaAnalysisService(this.app, this.settings, this.indexer, this.dataManager, this.enrichmentEngine, this.openDashboard.bind(this));
         
-        this.services = new ServiceFacade(this, this.getFilesFromFolder.bind(this));
+        this.initializeServices();
 
-		this.registerView(VIEW_TYPE_VISUAL_BROWSER, (leaf) => new VisualNoteBrowser(leaf, this.settings, this.indexer, this.enrichmentEngine));
+		this.registerView(VIEW_TYPE_VISUAL_BROWSER, (leaf) => new VisualNoteBrowser(leaf, this.settings, this.indexer, this.enrichmentEngine, this.events));
 		this.registerView(VIEW_TYPE_PROCESSING_DASHBOARD, (leaf) => new ProcessingDashboardView(leaf));
-        this.registerView(VIEW_TYPE_AI_SIDEBAR, (leaf) => new AISidebarView(leaf, this.enrichmentEngine, this.indexer));
+        this.registerView(VIEW_TYPE_AI_SIDEBAR, (leaf) => new AISidebarView(leaf, this.enrichmentEngine, this.indexer, this.events));
 		
         this.addRibbonIcon('brain-circuit', 'Vault Cortex AI', (evt: MouseEvent) => {
             const menu = new Menu();
             menu.addItem((item) => item.setTitle('Открыть AI Cortex Sidebar').setIcon('brain-circuit').onClick(() => this.openAISidebar()));
             menu.addItem((item) => item.setTitle('Открыть Visual Note Browser').setIcon('layout-grid').onClick(() => this.openVisualBrowser(null, true)));
             menu.addItem((item) => item.setTitle('Таксономический анализ папки').setIcon('sparkles').onClick(() => this.services.runAnalysisInFolder()));
-            menu.addItem((item) => item.setTitle('Таксономический анализ хранилища').setIcon('vault').onClick(() => this.services.runScoutingAnalysisInVault()));
+            menu.addItem((item) => item.setTitle('Первичная Таксономификация хранилища').setIcon('vault').onClick(() => this.services.runScoutingAnalysisInVault()));
             menu.addItem((item) => item.setTitle('Предложить перемещение').setIcon('folder-move').onClick(() => this.services.runFileCategorization()));
             menu.showAtMouseEvent(evt);
         });
@@ -78,19 +75,51 @@ export default class VaultCortex extends Plugin {
 		this.addSettingTab(new VaultCortexSettingTab(this.app, this));
 		
 		this.app.workspace.onLayoutReady(async () => { 
-            await this.services.runFullReindexAndClustering(false); // Run on startup, but not forced
+            if (!this.indexer) this.initializeServices(); // Safety net
+            await this.indexer.loadIndex();
             this.registerSidebarUpdateHandler();
         });
 	}
 
+    private initializeServices(): void {
+        this.events = new VaultCortexEventEmitter();
+        this.keyManager = new KeyManager(this.settings, this.saveSettings.bind(this));
+        this.dataManager = new DataManager(this.app, this.settings);
+        this.patcher = new FilePatcher(this.app);
+        this.indexer = new VaultIndexer(this.app, this.settings, this.events);
+		this.enrichmentEngine = new AIEnrichmentEngine(this.app, this.settings, this.dataManager, this.indexer, this.keyManager, this.openDashboard.bind(this));
+        this.synthesizer = new DuplicateSynthesizer(this.app, this.settings, this.indexer, this.enrichmentEngine, this.openDashboard.bind(this));
+        this.deduplicator = new ExactDeduplicator(this.app);
+        this.clusteringService = new ClusteringService(this.settings, this.enrichmentEngine);
+        this.metaAnalysisService = new MetaAnalysisService(this.app, this.settings, this.indexer, this.dataManager, this.enrichmentEngine, this.openDashboard.bind(this));
+        
+        this.services = new ServiceFacade(this, this.getFilesFromFolder.bind(this));
+    }
+    
+    // --- Public Event Names ---
+    public static EVENT_INDEX_UPDATED = 'vault-cortex-ai:index-updated';
+
     private registerSidebarUpdateHandler(): void {
         this.registerEvent(this.app.workspace.on('file-open', (file) => { this.updateAISidebar(file); }));
-        const debouncedIndexUpdate = debounce(async (file: TFile) => { await this.indexer.updateSingleFileIndex(file); }, 2000, true);
+        
+        this.debouncedIndexUpdate = debounce(async (file: TFile) => { 
+            const abstractFile = this.app.vault.getAbstractFileByPath(file.path);
+            if (abstractFile instanceof TFile) {
+                await this.indexer.updateSingleFileIndex(file); 
+            }
+        }, 2000, true);
+        
         this.registerEvent(this.app.metadataCache.on('changed', (file) => {
             if (file === this.app.workspace.getActiveFile()) { this.updateAISidebar(file); }
-            debouncedIndexUpdate(file);
+            if (this.debouncedIndexUpdate) {
+                this.debouncedIndexUpdate(file);
+            }
         }));
         this.updateAISidebar(this.app.workspace.getActiveFile());
+        
+        this.registerEvent(this.events.on(VaultCortex.EVENT_INDEX_UPDATED, () => {
+            this.updateAISidebar(this.app.workspace.getActiveFile());
+        }));
     }
     
     private updateAISidebar(file: TFile | null) {
@@ -157,22 +186,26 @@ export default class VaultCortex extends Plugin {
 
     private createButtonPostProcessor(): (el: HTMLElement, ctx: MarkdownPostProcessorContext) => void {
         return (el, ctx) => {
-            if (!this.synthesizer.isReportFile(ctx.sourcePath)) { return; }
-            const placeholders = el.findAll('code');
-            placeholders.forEach(placeholder => {
-                const text = placeholder.innerText.trim();
-                const match = text.match(/^button-(synthesize|keep|delete-duplicates)-(.+)$/);
-                if (match) {
-                    const [_, action, groupId] = match;
-                    let button: HTMLButtonElement;
-                    switch (action) {
-                        case 'synthesize': button = this.createButton('🔀 Синтезировать', 'mod-cta mod-disabled', () => new Notice('Функция синтеза пока не реализована.')); break;
-                        case 'keep': button = this.createButton('✅ Оставить все', '', () => this.services.synthesizer.keepGroupById(groupId)); break;
-                        default: return;
+            try { 
+                if (!this.synthesizer.isReportFile(ctx.sourcePath)) { return; }
+                const placeholders = el.findAll('code');
+                placeholders.forEach(placeholder => {
+                    const text = placeholder.innerText.trim();
+                    const match = text.match(/^button-(synthesize|keep|delete-duplicates)-(.+)$/);
+                    if (match) {
+                        const [_, action, groupId] = match;
+                        let button: HTMLButtonElement;
+                        switch (action) {
+                            case 'synthesize': button = this.createButton('🔀 Синтезировать', 'mod-cta mod-disabled', () => new Notice('Функция синтеза пока не реализована.')); break;
+                            case 'keep': button = this.createButton('✅ Оставить все', '', () => this.services.synthesizer.keepGroupById(groupId)); break;
+                            default: return;
+                        }
+                        placeholder.replaceWith(button);
                     }
-                    placeholder.replaceWith(button);
-                }
-            });
+                });
+            } catch (error) {
+                 console.error(`Post-processor error in ${ctx.sourcePath}:`, error);
+            }
         };
     }
 
@@ -186,22 +219,54 @@ export default class VaultCortex extends Plugin {
 		this.addCommand({ id: 'open-visual-browser', name: 'Открыть Visual Note Browser', callback: () => this.openVisualBrowser(null, true) });
         this.addCommand({ id: 'open-ai-sidebar', name: 'Открыть AI Cortex Sidebar', callback: () => this.openAISidebar() });
 		this.addCommand({ id: 'run-taxonomic-analysis-in-folder', name: 'AI: Таксономический анализ папки', callback: () => this.services.runAnalysisInFolder() });
-        this.addCommand({ id: 'run-taxonomic-analysis-in-vault', name: 'AI: Таксономический анализ хранилища', callback: () => this.services.runScoutingAnalysisInVault() });
+        this.addCommand({ id: 'run-taxonomic-analysis-in-vault', name: 'AI: Первичная Таксономификация хранилища', callback: () => this.services.runScoutingAnalysisInVault() });
         this.addCommand({ id: 'categorize-folder', name: 'AI: Предложить перемещение для файлов в папке', callback: () => this.services.runFileCategorization() });
-        this.addCommand({ id: 'find-exact-duplicates', name: 'AI: Найти и удалить точные дубликаты в папке', callback: () => this.services.deduplicator.findAndRemoveDuplicates(this.app.workspace.getActiveFile()?.parent?.path || '/') });
-        this.addCommand({ id: 'clean-metadata', name: 'AI: Удалить метаданные Vault Cortex AI в папке', callback: () => this.services.cleanPluginMetadata() });
+        this.addCommand({ 
+            id: 'find-exact-duplicates', 
+            name: 'AI: Найти и удалить точные дубликаты в папке', 
+            callback: async () => {
+                const confirmed = await UXDialogs.confirm(
+                    this.app,
+                    'Поиск точных дубликатов',
+                    'Вы уверены, что хотите запустить сканирование текущей папки и подпапок на предмет точных (100%) дубликатов? Вам будет предложено выбрать, какой файл сохранить.',
+                    false
+                );
+                if (confirmed) {
+                    await this.services.deduplicator.findAndRemoveDuplicates(this.app.workspace.getActiveFile()?.parent?.path || '/');
+                }
+            } 
+        });
+        this.addCommand({ 
+            id: 'clean-metadata', 
+            name: 'AI: Удалить метаданные Vault Cortex AI в папке', 
+            callback: () => this.services.cleanPluginMetadata()
+        });
         this.addCommand({ id: 'find-semantic-similar-to-current', name: 'AI: Найти похожие на текущий файл (Семантически)', callback: () => this.findSimilarToCurrentFile() });
         this.addCommand({ id: 'find-lexically-similar-notes', name: 'AI: Найти похожие на текущий файл (По терминам, Локально)', callback: () => this.findLexicallySimilarToCurrentFile() });
 		this.addCommand({ id: 'reindex-vault', name: 'Принудительная переиндексация и кластеризация', callback: async () => { await this.services.runFullReindexAndClustering(true); } });
 		this.addCommand({ id: 'find-similar-notes', name: 'AI: Найти похожие заметки и создать отчет (Семантически)', callback: () => this.services.synthesizer.findAndReportDuplicates(0.85) });
-        this.addCommand({ id: 'clean-old-embeddings', name: "AI: Очистить хранилище от старых 'embedding'", callback: () => this.services.cleanOldEmbeddings() });
+        this.addCommand({ 
+            id: 'clean-old-embeddings', 
+            name: "AI: Очистить хранилище от старых 'embedding'", 
+            callback: () => this.services.cleanOldEmbeddings()
+        });
         this.addCommand({ id: 'synthesize-notes', name: "AI: Синтезировать выбранные заметки", callback: () => { new Notice('Пожалуйста, используйте Visual Note Browser для выбора заметок и запуска синтеза.'); } });
-        this.addCommand({ id: 'recalculate-all-embeddings', name: 'AI: Пересчитать все sense_id (семантически)', callback: () => this.services.runSemanticRecalculation() });
+        this.addCommand({ 
+            id: 'recalculate-all-embeddings', 
+            name: 'AI: Пересчитать все sense_id (семантически)', 
+            callback: () => this.services.runSemanticRecalculation()
+        });
         this.addCommand({
             id: 'reset-all-settings',
             name: 'RESET: Полный сброс всех настроек плагина',
             callback: async () => {
-                if (confirm('Выверены, что хотите полностью сбросить ВСЕ настройки Vault Cortex AI? Это действие необратимо.')) {
+                const confirmed = await UXDialogs.confirm(
+                    this.app,
+                    'Полный Сброс Настроек',
+                    'Вы уверены, что хотите полностью сбросить ВСЕ настройки Vault Cortex AI? Это действие необратимо.',
+                    true
+                );
+                if (confirmed) {
                     this.settings = DEFAULT_SETTINGS;
                     await this.saveSettings();
                     new Notice('Все настройки плагина сброшены к стандартным.');
@@ -279,11 +344,37 @@ export default class VaultCortex extends Plugin {
         }
     }
 	
-	onunload() { console.log('Vault Cortex AI выгружен'); }
+	onunload() { 
+        if (this.events) {
+            this.events.removeAllListeners();
+        }
+        if (this.debouncedIndexUpdate && typeof (this.debouncedIndexUpdate as any).cancel === 'function') {
+            (this.debouncedIndexUpdate as any).cancel();
+        }
+        console.log('Vault Cortex AI выгружен'); 
+    }
 
 	async loadSettings() {
         const savedData = await this.loadData();
         const settings = Object.assign({}, DEFAULT_SETTINGS, savedData);
+
+        // --- MIGRATION LOGIC ---
+        if (settings.geminiApiKey && (!settings.apiKeys || settings.apiKeys.length === 0)) {
+            const newKeyEntry: ApiKeyEntry = {
+                id: `key_${Date.now()}`,
+                name: "Основной ключ (миграция)",
+                key: settings.geminiApiKey,
+                enabled: true,
+                successCount: 0,
+                failureCount: 0,
+                lastUsed: 0
+            };
+            settings.apiKeys = [newKeyEntry];
+            delete settings.geminiApiKey; // Remove old key
+            console.log("Vault Cortex AI: Migrated single API key to new multi-key system.");
+            await this.saveData(settings);
+        }
+        
         if (savedData?.prompts) {
             const savedPrompts = new Map(savedData.prompts.map((p: any) => [p.id, p]));
             const mergedPrompts = DEFAULT_PROMPTS.map(defaultPrompt => {
@@ -298,20 +389,6 @@ export default class VaultCortex extends Plugin {
     }
 
 	async saveSettings() { await this.saveData(this.settings); }
-
-    async migrateFromYaml() {
-        if (this.settings.yamlMigrationCompleted) return;
-        const oldDataDir = `${this.app.vault.configDir}/${this.manifest.id}/data`;
-        if (!await this.app.vault.adapter.exists(oldDataDir)) {
-            this.settings.yamlMigrationCompleted = true;
-            await this.saveSettings();
-            return;
-        }
-        this.settings.yamlMigrationCompleted = true;
-        await this.saveSettings();
-        new Notice('Vault Cortex AI: Старая папка /data обнаружена и больше не используется.');
-        new Notice('Вы можете безопасно удалить папку /data из папки плагина.', 15000);
-    }
 }
 
 export class SimilarFilesModal extends Modal {

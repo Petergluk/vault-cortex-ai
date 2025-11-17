@@ -1,18 +1,17 @@
 // vault-cortex-ai/src/defaults.ts
-// v1.12.0 @ 2025-11-16 06:55:00
+// v1.12.1 @ 2025-11-17 00:15:00
 
 /**
  * @file defaults.ts
- * @description Contains default data structures for settings, such as prompts and taxonomies. This keeps the main settings file clean.
+ * @description Contains default data structures for settings, such as prompts and taxonomies.
  * @module defaults
  * 
  * @changelog
- * - 1.12.0 (2025-11-16): [FEATURE/CLUSTERING] Added `cluster_namer` default prompt for AI to generate names for thematic clusters.
- * - 1.11.0 (2025-11-15): [REFACTOR/PARADIGM] Removed `id` from `DictionaryItem` and all default taxonomy arrays. `name` is now the key, paving the way for a data-first approach.
- * - 1.10.0 (2025-11-14): [AI/RELIABILITY] Updated `text_analyzer` prompt to require `filename` in the response, enabling robust matching and preventing data corruption from out-of-order AI responses.
+ * - 1.12.1 (2025-11-17): [FEATURE/AI] Updated `cluster_namer` prompt to use file summaries for much richer naming context.
+ * - 1.12.0 (2025-11-16): [FEATURE/CLUSTERING] Added `cluster_namer` default prompt.
+ * - 1.11.0 (2025-11-15): [REFACTOR/PARADIGM] Removed `id` from `DictionaryItem`.
  */
 
-// FIX: Moved type definitions here from settings.ts to break a circular dependency.
 export interface DictionaryItem {
     name: string;
     description: string;
@@ -30,21 +29,18 @@ export const DEFAULT_PROMPTS: PromptItem[] = [
     {
         id: 'text_analyzer',
         name: '1. Text Analyzer',
-        model: '', // Uses enrichment role
+        model: '',
         system_prompt: 'Ты — AI-ассистент, эксперт по таксономии текстов. Твоя задача - проанализировать КАЖДЫЙ текстовый объект в предоставленном JSON-массиве НЕЗАВИСИМО и вернуть ТОЛЬКО валидный JSON-массив с результатами.',
         user_prompt_template: `Проанализируй КАЖДЫЙ объект в JSON-массиве "files" и для КАЖДОГО из них верни ОДИН JSON-объект с полями: "filename", "tags", "project", "content_type", "status", "quality_score", "summary".
 Результат должен быть JSON-массивом, где количество объектов строго равно количеству объектов во входном массиве. Не смешивай контекст между файлами.
-
-ЗАДАЧА:
-Проанализируй JSON с файлами ниже и верни ТОЛЬКО JSON-массив с результатами.
 
 ВХОДНЫЕ ДАННЫЕ:
 {TEXT_CONTENT}
 
 ИНСТРУКЦИИ ПО ЗАПОЛНЕНИЮ ПОЛЕЙ:
-1.  \`filename\`: ОБЯЗАТЕЛЬНО верни поле 'filename' из соответствующего входного объекта без изменений.
-2.  \`tags\`: Сгенерируй 5-7 релевантных тегов на основе содержимого.
-3.  \`summary\`: Напиши краткое, но емкое резюме текста (2-3 предложения).
+1.  \`filename\`: верни поле 'filename' из соответствующего входного объекта.
+2.  \`tags\`: Сгенерируй 2-7 релевантных тегов на основе содержимого.
+3.  \`summary\`: Напиши краткое, но емкое резюме текста (1-3 предложения).
 4.  \`quality_score\`: Оцени текст по 10-балльной шкале, используя предоставленные критерии.
 5.  \`content_type\`, \`status\`, \`project\`: Выбери ОДНО наиболее подходящее ИМЯ ('name') из словарей ниже. Используй описание для понимания контекста каждого термина. Для \`project\` выбери ИМЯ или используй \`null\`, если текст не относится ни к одному проекту.
 
@@ -65,30 +61,30 @@ export const DEFAULT_PROMPTS: PromptItem[] = [
     {
         id: 'categorizer',
         name: '2. Categorizator',
-        model: '', // Uses enrichment role
+        model: '',
         system_prompt: 'Ты — AI-библиотекарь. Твоя задача - найти наилучшее место для заметки в существующей структуре папок.',
-        user_prompt_template: `Проанализируй метаданные (и, возможно, полный текст) заметки и предложи ОДИН наиболее подходящий путь для ее размещения из структуры папок. Верни ТОЛЬКО JSON с полем "suggested_path".\n\nМЕТАДАННЫЕ ЗАМЕТКИ:\n- Резюме: {SUMMARY}\n- Теги: {TAGS}\n- Проект: {PROJECT}\n\nПОЛНЫЙ ТЕКСТ (если предоставлен):\n{TEXT_CONTENT}\n\nСТРУКТУРА ПАПОК:\n{REAL_FOLDER_STRUCTURE}`
+        user_prompt_template: `Проанализируй метаданные заметки и предложи ОДИН наиболее подходящий путь для ее размещения из структуры папок. Верни ТОЛЬКО JSON с полем "suggested_path".\n\nМЕТАДАННЫЕ ЗАМЕТКИ:\n- Резюме: {SUMMARY}\n- Теги: {TAGS}\n\nСТРУКТУРА ПАПОК:\n{REAL_FOLDER_STRUCTURE}`
     },
     {
         id: 'note_synthesizer',
         name: '3. Note Synthesizer',
-        model: '', // Uses synthesis role
-        system_prompt: 'Ты - мастер синтеза и объединения текстов. Твоя задача - создать единый, связный текст из нескольких похожих заметок, сохранив всю уникальную информацию и устранив повторы.',
-        user_prompt_template: `Объедини следующие {count} похожих текстов в один мастер-документ:\n\n{texts}\n\nТребования:\n1. Сохрани ВСЮ уникальную информацию.\n2. Устрани дублирование.\n3. Создай логичную структуру с заголовками.\n4. В конце добавь секцию "## Источники" со списком объединенных файлов.`
+        model: '',
+        system_prompt: 'Ты - мастер синтеза и объединения текстов. Твоя задача - создать единый, связный текст из нескольких похожих заметок.',
+        user_prompt_template: `Объедини следующие {count} похожих текстов в один мастер-документ:\n\n{texts}\n\nТребования:\n1. Сохрани ВСЮ уникальную информацию.\n2. Устрани дублирование.\n3. Создай логичную структуру.\n4. В конце добавь секцию "## Источники" со списком объединенных файлов.`
     },
     {
         id: 'cluster_namer',
         name: '4. Cluster Namer',
-        model: '', // Uses synthesis role (for high quality naming)
-        system_prompt: 'Ты — AI-редактор, эксперт по семантическому неймингу. Твоя задача — придумать одно короткое, емкое, привлекательное название (не более 5 слов) для группы заметок, исходя из предоставленных ключевых терминов.',
-        user_prompt_template: `Проанализируй следующий JSON-массив, где 'id' — это номер кластера, а 'terms' — это его ключевые слова.
+        model: '',
+        system_prompt: 'Ты — AI-редактор, эксперт по семантическому неймингу. Твоя задача — придумать одно короткое, емкое, привлекательное название (2-4 слова) для группы заметок, исходя из предоставленных ключевых терминов и примеров резюме.',
+        user_prompt_template: `Проанализируй следующий YAML-массив. Каждый элемент представляет собой тематический кластер с его ключевыми словами ('terms') и примерами резюме ('summaries') из входящих в него заметок.
 
 Твоя задача:
-1.  Придумать для каждого кластера название.
-2.  Название должно быть кратким, привлекательным и отражать суть темы.
-3.  Вернуть ТОЛЬКО JSON-массив со структурой: \`{ "id": number, "name": string }[]\`.
+1.  Для каждого кластера придумай **короткое, яркое и осмысленное название**, которое отражает общую тему, объединяющую ключевые слова и резюме.
+2.  Название должно быть похоже на заголовок главы в книге или название тематической полки в библиотеке.
+3.  Верни ТОЛЬКО JSON-массив со структурой: \`[{"id": number, "name": "string"}]\`. Не добавляй никаких других полей.
 
-КЛЮЧЕВЫЕ ТЕРМИНЫ:
+ДАННЫЕ КЛАСТЕРОВ:
 {CLUSTERS_PAYLOAD}`
     }
 ];
@@ -164,9 +160,6 @@ export const DEFAULT_PROJECTS: DictionaryItem[] = [
     { name: 'AI-SONGS', description: 'Творческий проект по созданию текстов песен с использованием или для использования с ИИ.' }
 ];
 
-// This structure retains a numeric-like 'name' for backward compatibility and ease of sorting,
-// while description holds the primary textual representation of the quality level.
-// This is a temporary measure during refactoring. The `name` here should be considered the ID.
 export const DEFAULT_QUALITY_SCALE: DictionaryItem[] = [
     { name: '1', description: 'Неактуальное: Заметка имевшая смысл когда-то, или утратившая контекст.' },
     { name: '2', description: 'Фрагмент: Сырая мысль, цитата, техническая заметка. Не несет самостоятельной ценности.' },

@@ -1,19 +1,22 @@
 // vault-cortex-ai/src/AI_SidebarView.ts
-// v1.1.0 @ 2025-11-16 03:00:00
+// v1.2.0 @ 2025-11-20 11:00:00
 /**
  * @file AI_SidebarView.ts
  * @description Реализует боковую панель, отображающую метаданные, предложения по рубрикации и списки похожих файлов (семантический и лексический).
  * @module AI_SidebarView
  * 
  * @changelog
- * - 1.1.0 (2025-11-16): [UX] Added Tooltips to clarify the difference between lexical (TF-IDF) and semantic (Sense ID) search in the sidebar.
- * - 1.0.0 (2025-11-16): Initial creation. Implements basic structure and dynamic rendering of metadata and similar files.
+ * - 1.2.0 (2025-11-20): [FEATURE/SYNC] Implemented automatic view refresh on global index updates to ensure data is always current.
+ * - 1.1.3 (2025-11-18): [FIX/CRITICAL] Updated EventEmitter import to VaultCortexEventEmitter to resolve bundler conflict.
+ * - 1.1.2 (2025-11-18): [FEATURE/SYNC] Subscribed to the global index update event for automatic metadata refresh.
  */
 
 import { ItemView, WorkspaceLeaf, TFile, MarkdownRenderer, Notice } from 'obsidian';
 import { VaultIndexer, IndexedFile } from './indexer';
 import { AIEnrichmentEngine } from './engine';
 import { VIEW_TYPE_AI_SIDEBAR } from './browser/types';
+import VaultCortex from './main';
+import { VaultCortexEventEmitter } from './utils/EventEmitter';
 
 export { VIEW_TYPE_AI_SIDEBAR };
 
@@ -37,11 +40,24 @@ export class AISidebarView extends ItemView {
     private similarFilesContainer: HTMLElement;
     private engine: AIEnrichmentEngine;
     private indexer: VaultIndexer;
+    private events: VaultCortexEventEmitter;
 
-    constructor(leaf: WorkspaceLeaf, engine: AIEnrichmentEngine, indexer: VaultIndexer) {
+    constructor(leaf: WorkspaceLeaf, engine: AIEnrichmentEngine, indexer: VaultIndexer, events: VaultCortexEventEmitter) {
         super(leaf);
         this.engine = engine;
         this.indexer = indexer;
+        this.events = events;
+        this.registerIndexUpdateListener();
+    }
+    
+    private registerIndexUpdateListener() {
+        this.events.on(VaultCortex.EVENT_INDEX_UPDATED, this.handleIndexUpdate);
+    }
+    
+    private handleIndexUpdate = () => {
+        if (this.file) {
+            this.render(); 
+        }
     }
 
     getViewType(): string { return VIEW_TYPE_AI_SIDEBAR; }
@@ -59,10 +75,10 @@ export class AISidebarView extends ItemView {
         this.addStyles();
     }
     
-    /**
-     * @description Sets the active file and triggers a full content update for the sidebar.
-     * @param file The currently active TFile.
-     */
+    onClose() {
+        this.events.off(VaultCortex.EVENT_INDEX_UPDATED, this.handleIndexUpdate);
+    }
+    
     public async setActiveFile(file: TFile | null) {
         this.file = file;
         this.render();
@@ -116,7 +132,6 @@ export class AISidebarView extends ItemView {
         if (metadata?.sense_id) {
             const senseIdEl = list.createEl('li');
             senseIdEl.createSpan({ text: 'Sense ID: ', cls: 'vcai-meta-label' });
-            // Render sense_id as Markdown link if it's in the link format
             MarkdownRenderer.render(this.app, metadata.sense_id, senseIdEl, this.file?.path || '', this);
         }
     }
@@ -191,25 +206,28 @@ export class AISidebarView extends ItemView {
     private async handleAcceptSuggestion(indexedFile: IndexedFile) {
         const suggestedPath = indexedFile.metadata?.suggested_path;
         if (!suggestedPath || !this.file) return;
+        
+        if (suggestedPath.includes('..') || suggestedPath.startsWith('/')) {
+             new Notice(`Ошибка безопасности: Недопустимый путь "${suggestedPath}"`);
+             return;
+        }
 
         const targetFile = this.app.vault.getAbstractFileByPath(indexedFile.path);
         if (!(targetFile instanceof TFile)) { new Notice(`Файл не найден: ${indexedFile.path}`); return; }
 
         const newPath = `${suggestedPath}/${targetFile.name}`;
+        
         try {
             if (!await this.app.vault.adapter.exists(suggestedPath)) {
                 await this.app.vault.createFolder(suggestedPath);
             }
-            // Use app.fileManager.renameFile which handles internal linking updates
+            
             await this.app.fileManager.renameFile(targetFile, newPath);
 
-            setTimeout(async () => {
-                const movedFile = this.app.vault.getAbstractFileByPath(newPath);
-                if (movedFile instanceof TFile) {
-                    // Clean up the suggested_path metadata
-                    await this.app.fileManager.processFrontMatter(movedFile, fm => delete fm.suggested_path);
-                }
-            }, 500);
+            const movedFile = this.app.vault.getAbstractFileByPath(newPath);
+            if (movedFile instanceof TFile) {
+                await this.app.fileManager.processFrontMatter(movedFile, fm => delete fm.suggested_path);
+            }
 
             new Notice(`Файл перемещен в ${suggestedPath}`);
             this.setActiveFile(null); // Clear panel after move
@@ -227,7 +245,6 @@ export class AISidebarView extends ItemView {
         await this.app.fileManager.processFrontMatter(targetFile, fm => delete fm.suggested_path);
 
         new Notice(`Предложение для ${targetFile.basename} отклонено.`);
-        // Re-render to show updated metadata (without suggestion)
         this.setActiveFile(targetFile); 
     }
 

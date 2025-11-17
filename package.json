@@ -1,6 +1,6 @@
 {
   "name": "vault-cortex-ai",
-  "version": "5.9.2",
+  "version": "5.9.3",
   "description": "AI-powered toolkit for Obsidian",
   "main": "main.js",
   "files": [
@@ -16,10 +16,12 @@
   "dependencies": {
     "yaml": "^2.3.4",
     "@google/genai": "^0.14.1",
-    "ml-kmeans": "^5.0.0" 
+    "ml-kmeans": "^5.0.0",
+    "zod": "^3.23.8"
   },
   "devDependencies": {
     "esbuild": "^0.25.12",
-    "builtin-modules": "^5.0.0"
+    "builtin-modules": "^5.0.0",
+    "esbuild-plugin-inline-worker": "^0.1.1"
   }
 }

@@ -1,11 +1,12 @@
 // vault-cortex-ai/src/AI/strategies.ts
-// v1.0.0 @ 2025-11-16 18:45:00
+// v1.0.1 @ 2025-11-17 22:00:00
 /**
  * @file strategies.ts
  * @description Implements the Strategy design pattern for different AI processing tasks. Each strategy knows how to build the payload and prompt for its specific purpose.
  * @module AI/strategies
  * 
  * @changelog
+ * - 1.0.1 (2025-11-17): [FIX/ARCHITECTURE] Refactored CategorizerStrategy.buildPayload to enforce single-file processing, aligning with the expected single-item batch from the engine.
  * - 1.0.0 (2025-11-16): [REFACTOR] Initial creation. Extracted TextAnalyzer and Categorizer logic from engine.ts into dedicated strategy classes to improve modularity and extensibility.
  */
 
@@ -49,6 +50,7 @@ export class TextAnalyzerStrategy implements AIProcessingStrategy {
     }
 
     public buildPayload(batch: FileWithContent[]): any[] {
+        // TextAnalyzer can handle multiple files in a single batch
         return batch.map(item => ({
             filename: item.file.path,
             content: item.content
@@ -88,22 +90,29 @@ export class CategorizerStrategy implements AIProcessingStrategy {
         this.promptTemplate = template;
     }
 
+    /**
+     * @description Builds the payload. Since engine.ts enforces batch size 1 for this strategy, 
+     * we expect only one item in the batch.
+     */
     public buildPayload(batch: FileWithContent[]): any[] {
-        // Categorizer works on one file at a time, so it always processes the first item of a batch.
-        return batch.map(item => ({
+        const item = batch[0]; // Rely on engine to send a single-item batch
+        if (!item) return [];
+
+        return [{
             filename: item.file.path,
             summary: item.metadata?.summary || '',
             tags: this.indexer.normalizeTags(item.metadata?.tags) || [],
             project: item.metadata?.project || ''
-        }));
+        }];
     }
 
     public buildPrompt(payload: any[]): string {
         let prompt = `${this.promptTemplate.system_prompt}\n\n${this.promptTemplate.user_prompt_template}`;
         const folderStructure = this.settings.rubricator ? stringifyYaml(this.settings.rubricator) : 'Структура папок не задана.';
         
-        // Even though payload is an array, we take the first element because categorizer logic is per-file.
-        const singlePayload = payload[0] || {}; 
+        // Explicitly extract the single payload item
+        const [singlePayload] = payload;
+        if (!singlePayload) return prompt.replace(/{SUMMARY}|{TAGS}|{PROJECT}|{TEXT_CONTENT}/g, 'Нет');
         
         prompt = prompt.replace(/{SUMMARY}/g, singlePayload.summary || 'Нет');
         prompt = prompt.replace(/{TAGS}/g, (singlePayload.tags || []).join(', ') || 'Нет');

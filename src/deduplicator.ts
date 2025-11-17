@@ -1,5 +1,5 @@
 // vault-cortex-ai/src/deduplicator.ts
-// v1.4.1 @ 2025-11-14 20:30:00
+// v1.5.0 @ 2025-11-18 11:30:00
 
 /**
  * @file deduplicator.ts
@@ -7,6 +7,7 @@
  * @module deduplicator
  * 
  * @changelog
+ * - 1.5.0 (2025-11-18): [FEATURE/PERFORMANCE] Replaced custom SHA-256 implementation with optimized `app.vault.hash()` API for faster and safer hashing. Added UI yielding for large vault processing.
  * - 1.4.1 (2025-11-14): [CLEANUP] Corrected file header path to match project name.
  * - 1.4.0 (2025-09-20): [REFACTOR] Added standard file header and JSDoc comments for clarity and maintainability.
  */
@@ -40,6 +41,8 @@ export class ExactDeduplicator {
         this.app = app;
     }
 
+    private sleep(ms: number): Promise<void> { return new Promise(resolve => setTimeout(resolve, ms)); }
+
     /**
      * Finds exact duplicates within a specified folder and opens a management modal.
      * @param folderPath The path of the folder to scan for duplicates.
@@ -56,7 +59,7 @@ export class ExactDeduplicator {
                 return;
             }
 
-            const groups = await this.groupFilesByHash(filesInFolder);
+            const groups = await this.groupFilesByHash(filesInFolder, notice);
             const duplicateGroups = groups.filter(g => g.files.length > 1);
 
             if (duplicateGroups.length === 0) {
@@ -75,27 +78,51 @@ export class ExactDeduplicator {
         }
     }
 
-    private async groupFilesByHash(files: TFile[]): Promise<ExactDuplicateGroup[]> {
+    /**
+     * Groups files by their content hash using the optimized Obsidian Vault API.
+     * @param files Files to process.
+     * @param notice Progress notice instance.
+     */
+    private async groupFilesByHash(files: TFile[], notice: Notice): Promise<ExactDuplicateGroup[]> {
         const hashes = new Map<string, TFile[]>();
-        for (const file of files) {
-            const content = await this.app.vault.cachedRead(file);
-            const hash = await this.getFileHash(content);
-            if (!hashes.has(hash)) { hashes.set(hash, []); }
+        const totalFiles = files.length;
+        let processedCount = 0;
+        const BATCH_SIZE = 50;
+
+        for (let i = 0; i < totalFiles; i++) {
+            const file = files[i];
+            
+            // Используем встроенный API для хеширования (оптимизация I/O)
+            let hash: string;
+            try {
+                // NOTE: Наш declare module Vault позволяет использовать vault.hash
+                hash = await this.app.vault.hash(file, 'sha256'); 
+            } catch (e) {
+                console.warn(`[Deduplicator] Не удалось хешировать файл ${file.path}: ${(e as Error).message}`);
+                continue;
+            }
+
+            if (!hashes.has(hash)) { 
+                hashes.set(hash, []); 
+            }
             hashes.get(hash)?.push(file);
+
+            processedCount++;
+            if (i % BATCH_SIZE === 0) {
+                notice.setMessage(`Хеширование файлов: ${processedCount} из ${totalFiles}`);
+                await this.sleep(0); // Временный yield для UI
+            }
         }
+        
+        // Сортировка (самый старый файл - файл для сохранения)
         for (const group of hashes.values()) {
             group.sort((a, b) => a.stat.ctime - b.stat.ctime);
         }
+        
         return Array.from(hashes.entries()).map(([hash, files]) => ({ hash, files }));
     }
 
-    private async getFileHash(content: string): Promise<string> {
-        const encoder = new TextEncoder();
-        const data = encoder.encode(content);
-        const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-    }
+    // Удалена функция getFileHash, так как используется app.vault.hash
 }
 
 /**
