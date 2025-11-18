@@ -1,14 +1,14 @@
 // vault-cortex-ai/src/main.ts
-// v9.1.0 @ 2025-11-21 16:00:00
+// v9.3.0 @ 2025-11-22 11:00:00
 /**
  * @file main.ts
  * @description Основной файл плагина, инициализирующий все модули, команды и интеграции с Obsidian.
  * @module main
  * 
  * @changelog
- * - 9.1.0 (2025-11-21): [FIX/STABILITY] Ensured settings are fully loaded before initializing dependent services to prevent race conditions (e.g., with KeyManager). Renamed command to "Таксономификация".
- * - 9.0.1 (2025-11-19): [FIX/CRITICAL] Restored the `SimilarFilesModal` class that was mistakenly removed, fixing a critical runtime error.
- * - 9.0.0 (2025-11-19): [FEATURE/RELIABILITY] Implemented multi-key management system. Initialized KeyManager and added migration logic for old single API key.
+ * - 9.3.0 (2025-11-22): [REFACTOR/UX] Renamed commands for clarity and consistency as part of the "Command Center" overhaul.
+ * - 9.2.0 (2025-11-22): [REFACTOR] Removed the obsolete ExactDeduplicator service and its related commands.
+ * - 9.1.0 (2025-11-21): [FIX/STABILITY] Ensured settings are fully loaded before initializing dependent services to prevent race conditions.
  */
 
 import { App, Plugin, TFile, Notice, MarkdownPostProcessorContext, TFolder, WorkspaceLeaf, Modal, Menu, debounce } from 'obsidian';
@@ -16,7 +16,6 @@ import { VaultIndexer, IndexedFile } from './indexer';
 import { VisualNoteBrowser, VIEW_TYPE_VISUAL_BROWSER } from './browser/view';
 import { AIEnrichmentEngine } from './engine';
 import { DuplicateSynthesizer } from './synthesizer'; 
-import { ExactDeduplicator } from './deduplicator';
 import { VaultCortexSettings, DEFAULT_SETTINGS, ApiKeyEntry } from './settings';
 import { DictionaryItem, DEFAULT_PROMPTS } from './defaults';
 import { VaultCortexSettingTab } from './settings-ui';
@@ -37,7 +36,6 @@ export default class VaultCortex extends Plugin {
 	indexer: VaultIndexer;
 	enrichmentEngine: AIEnrichmentEngine;
     synthesizer: DuplicateSynthesizer;
-    deduplicator: ExactDeduplicator;
     dataManager: DataManager;
     metaAnalysisService: MetaAnalysisService;
     patcher: FilePatcher; 
@@ -63,9 +61,9 @@ export default class VaultCortex extends Plugin {
             const menu = new Menu();
             menu.addItem((item) => item.setTitle('Открыть AI Cortex Sidebar').setIcon('brain-circuit').onClick(() => this.openAISidebar()));
             menu.addItem((item) => item.setTitle('Открыть Visual Note Browser').setIcon('layout-grid').onClick(() => this.openVisualBrowser(null, true)));
-            menu.addItem((item) => item.setTitle('Таксономический анализ папки').setIcon('sparkles').onClick(() => this.services.runAnalysisInFolder()));
-            menu.addItem((item) => item.setTitle('Первичная Таксономификация хранилища').setIcon('vault').onClick(() => this.services.runScoutingAnalysisInVault()));
-            menu.addItem((item) => item.setTitle('Предложить перемещение').setIcon('folder-move').onClick(() => this.services.runFileCategorization()));
+            menu.addItem((item) => item.setTitle('AI-Анализ: Таксономификация папки').setIcon('sparkles').onClick(() => this.services.runAnalysisInFolder()));
+            menu.addItem((item) => item.setTitle('AI-Анализ: Первичная Таксономификация хранилища').setIcon('vault').onClick(() => this.services.runScoutingAnalysisInVault()));
+            menu.addItem((item) => item.setTitle('AI-Рубрикация: Предложить папку').setIcon('folder-move').onClick(() => this.services.runFileCategorization()));
             menu.showAtMouseEvent(evt);
         });
 
@@ -89,7 +87,6 @@ export default class VaultCortex extends Plugin {
         this.indexer = new VaultIndexer(this.app, this.settings, this.events);
 		this.enrichmentEngine = new AIEnrichmentEngine(this.app, this.settings, this.dataManager, this.indexer, this.keyManager, this.openDashboard.bind(this));
         this.synthesizer = new DuplicateSynthesizer(this.app, this.settings, this.indexer, this.enrichmentEngine, this.openDashboard.bind(this));
-        this.deduplicator = new ExactDeduplicator(this.app);
         this.clusteringService = new ClusteringService(this.settings, this.enrichmentEngine);
         this.metaAnalysisService = new MetaAnalysisService(this.app, this.settings, this.indexer, this.dataManager, this.enrichmentEngine, this.openDashboard.bind(this));
         
@@ -147,10 +144,10 @@ export default class VaultCortex extends Plugin {
         this.registerEvent(
 			this.app.workspace.on('file-menu', (menu, file) => {
 				if (file instanceof TFile && file.extension === 'md') {
-					menu.addItem((item) => { item.setTitle('AI: Анализ метаданных').setIcon('sparkles').onClick(async () => { await this.services.engine.analyzeFiles([file]); }); });
-                    menu.addItem((item) => { item.setTitle('AI: Найти похожие (Семантически)').setIcon('search').onClick(() => this.findSimilarToCurrentFile()); });
-                    menu.addItem((item) => { item.setTitle('AI: Найти похожие (По терминам, Локально)').setIcon('search-code').onClick(() => this.findLexicallySimilarToCurrentFile()); });
-                    menu.addItem((item) => { item.setTitle('AI: Синтезировать в мастер-текст').setIcon('combine')
+					menu.addItem((item) => { item.setTitle('AI-Анализ: Таксономификация файла').setIcon('sparkles').onClick(async () => { await this.services.engine.analyzeFiles([file]); }); });
+                    menu.addItem((item) => { item.setTitle('AI-Поиск: Найти похожие (Смысловые векторы)').setIcon('search').onClick(() => this.findSimilarToCurrentFile()); });
+                    menu.addItem((item) => { item.setTitle('AI-Поиск: Найти похожие (Лингвистические векторы)').setIcon('search-code').onClick(() => this.findLexicallySimilarToCurrentFile()); });
+                    menu.addItem((item) => { item.setTitle('AI-Синтез: Создать мастер-текст').setIcon('combine')
                             .onClick(async () => { 
                                 const activeFile = this.app.workspace.getActiveFile();
                                 if (activeFile) { await this.services.synthesizer.synthesizeSelectedNotes([activeFile]); } 
@@ -161,7 +158,7 @@ export default class VaultCortex extends Plugin {
                 if (file instanceof TFolder) {
                     menu.addItem((item) => { item.setTitle('Открыть в Visual Note Browser').setIcon('layout-grid').onClick(() => this.openVisualBrowser(file.path, true)); });
                     menu.addSeparator();
-                    menu.addItem((item) => { item.setTitle('AI: Таксономический анализ').setIcon('sparkles').onClick(() => this.services.runAnalysisInFolder(file)); });
+                    menu.addItem((item) => { item.setTitle('AI-Анализ: Таксономификация папки').setIcon('sparkles').onClick(() => this.services.runAnalysisInFolder(file)); });
                 }
 			})
 		);
@@ -218,47 +215,32 @@ export default class VaultCortex extends Plugin {
 	registerCommands() {
 		this.addCommand({ id: 'open-visual-browser', name: 'Открыть Visual Note Browser', callback: () => this.openVisualBrowser(null, true) });
         this.addCommand({ id: 'open-ai-sidebar', name: 'Открыть AI Cortex Sidebar', callback: () => this.openAISidebar() });
-		this.addCommand({ id: 'run-taxonomic-analysis-in-folder', name: 'AI: Таксономический анализ папки', callback: () => this.services.runAnalysisInFolder() });
-        this.addCommand({ id: 'run-taxonomic-analysis-in-vault', name: 'AI: Первичная Таксономификация хранилища', callback: () => this.services.runScoutingAnalysisInVault() });
-        this.addCommand({ id: 'categorize-folder', name: 'AI: Предложить перемещение для файлов в папке', callback: () => this.services.runFileCategorization() });
-        this.addCommand({ 
-            id: 'find-exact-duplicates', 
-            name: 'AI: Найти и удалить точные дубликаты в папке', 
-            callback: async () => {
-                const confirmed = await UXDialogs.confirm(
-                    this.app,
-                    'Поиск точных дубликатов',
-                    'Вы уверены, что хотите запустить сканирование текущей папки и подпапок на предмет точных (100%) дубликатов? Вам будет предложено выбрать, какой файл сохранить.',
-                    false
-                );
-                if (confirmed) {
-                    await this.services.deduplicator.findAndRemoveDuplicates(this.app.workspace.getActiveFile()?.parent?.path || '/');
-                }
-            } 
-        });
+		this.addCommand({ id: 'run-taxonomic-analysis-in-folder', name: 'AI-Анализ: Таксономификация папки', callback: () => this.services.runAnalysisInFolder() });
+        this.addCommand({ id: 'run-taxonomic-analysis-in-vault', name: 'AI-Анализ: Первичная Таксономификация хранилища', callback: () => this.services.runScoutingAnalysisInVault() });
+        this.addCommand({ id: 'categorize-folder', name: 'AI-Рубрикация: Предложить папки для файлов', callback: () => this.services.runFileCategorization() });
         this.addCommand({ 
             id: 'clean-metadata', 
-            name: 'AI: Удалить метаданные Vault Cortex AI в папке', 
+            name: 'Обслуживание: Очистить метаданные Cortex AI в папке', 
             callback: () => this.services.cleanPluginMetadata()
         });
-        this.addCommand({ id: 'find-semantic-similar-to-current', name: 'AI: Найти похожие на текущий файл (Семантически)', callback: () => this.findSimilarToCurrentFile() });
-        this.addCommand({ id: 'find-lexically-similar-notes', name: 'AI: Найти похожие на текущий файл (По терминам, Локально)', callback: () => this.findLexicallySimilarToCurrentFile() });
-		this.addCommand({ id: 'reindex-vault', name: 'Принудительная переиндексация и кластеризация', callback: async () => { await this.services.runFullReindexAndClustering(true); } });
-		this.addCommand({ id: 'find-similar-notes', name: 'AI: Найти похожие заметки и создать отчет (Семантически)', callback: () => this.services.synthesizer.findAndReportDuplicates(0.85) });
+        this.addCommand({ id: 'find-semantic-similar-to-current', name: 'AI-Поиск: Найти похожие (Смысловые векторы)', callback: () => this.findSimilarToCurrentFile() });
+        this.addCommand({ id: 'find-lexically-similar-notes', name: 'AI-Поиск: Найти похожие (Лингвистические векторы)', callback: () => this.findLexicallySimilarToCurrentFile() });
+		this.addCommand({ id: 'reindex-vault', name: 'Обслуживание: Принудительная переиндексация и кластеризация', callback: async () => { await this.services.runFullReindexAndClustering(true); } });
+		this.addCommand({ id: 'find-semantic-duplicates-report', name: 'AI-Поиск: Найти семантические дубликаты (Отчет)', callback: () => this.services.synthesizer.findAndReportDuplicates(0.85) });
         this.addCommand({ 
             id: 'clean-old-embeddings', 
-            name: "AI: Очистить хранилище от старых 'embedding'", 
+            name: "Обслуживание: Очистить хранилище от старого поля 'embedding'", 
             callback: () => this.services.cleanOldEmbeddings()
         });
-        this.addCommand({ id: 'synthesize-notes', name: "AI: Синтезировать выбранные заметки", callback: () => { new Notice('Пожалуйста, используйте Visual Note Browser для выбора заметок и запуска синтеза.'); } });
+        this.addCommand({ id: 'synthesize-notes', name: "AI-Синтез: Создать мастер-текст из выбранных заметок", callback: () => { new Notice('Пожалуйста, используйте Visual Note Browser для выбора заметок и запуска синтеза.'); } });
         this.addCommand({ 
             id: 'recalculate-all-embeddings', 
-            name: 'AI: Пересчитать все sense_id (семантически)', 
+            name: 'AI-Анализ: Пересчитать все смысловые векторы (sense_id)', 
             callback: () => this.services.runSemanticRecalculation()
         });
         this.addCommand({
             id: 'reset-all-settings',
-            name: 'RESET: Полный сброс всех настроек плагина',
+            name: 'Обслуживание: Полный сброс всех настроек плагина',
             callback: async () => {
                 const confirmed = await UXDialogs.confirm(
                     this.app,

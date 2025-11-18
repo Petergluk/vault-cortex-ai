@@ -1,14 +1,14 @@
 // vault-cortex-ai/src/ServiceFacade.ts
-// v1.6.0 @ 2025-11-21 16:00:00
+// v1.7.0 @ 2025-11-22 10:00:00
 /**
  * @file ServiceFacade.ts
  * @description Центральный фасад для всех ключевых сервисов плагина.
  * @module ServiceFacade
  * 
  * @changelog
+ * - 1.7.0 (2025-11-22): [REFACTOR] Removed the ExactDeduplicator service.
  * - 1.6.0 (2025-11-21): [FIX/CRITICAL] `runScoutingAnalysisInVault` now checks the analysis result before setting `genesisStage` to 'scouted', preventing false positives. Added confirmation dialogs for all major vault-wide operations.
  * - 1.5.0 (2025-11-20): [FEATURE/UX] Added confirmation dialogs before triggering heavy re-indexing operations, warning users about potential UI freezes.
- * - 1.4.1 (2025-11-20): [FIX/LOGIC] Removed the "junk cluster" filter.
  */
 
 import { App, TFile, TFolder, Notice } from 'obsidian';
@@ -16,7 +16,6 @@ import { VaultCortexSettings } from './settings';
 import { VaultIndexer, IndexedFile } from './indexer';
 import { AIEnrichmentEngine } from './engine';
 import { DuplicateSynthesizer } from './synthesizer';
-import { ExactDeduplicator } from './deduplicator';
 import { MetaAnalysisService } from './MetaAnalysisService';
 import { FilePatcher, PatchableField } from './FilePatcher';
 import VaultCortex from './main';
@@ -31,7 +30,6 @@ export class ServiceFacade {
     public indexer: VaultIndexer;
     public engine: AIEnrichmentEngine;
     public synthesizer: DuplicateSynthesizer;
-    public deduplicator: ExactDeduplicator;
     public metaAnalysisService: MetaAnalysisService;
     public patcher: FilePatcher;
     public clusteringService: ClusteringService;
@@ -47,7 +45,6 @@ export class ServiceFacade {
         this.engine = plugin.enrichmentEngine;
         this.indexer = plugin.indexer;
         this.synthesizer = plugin.synthesizer;
-        this.deduplicator = plugin.deduplicator;
         this.metaAnalysisService = plugin.metaAnalysisService;
         this.patcher = plugin.patcher;
         this.clusteringService = plugin.clusteringService;

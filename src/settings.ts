@@ -1,6 +1,5 @@
 // vault-cortex-ai/src/settings.ts
 // v12.0.0 @ 2025-11-19 15:00:00
-
 /**
  * @file settings.ts
  * @description Defines data structures, interfaces, and default values for the plugin's settings.

@@ -1,14 +1,14 @@
 // vault-cortex-ai/src/ClusteringService.ts
-// v3.0.0 @ 2025-11-20 12:30:00
+// v3.1.0 @ 2025-11-22 10:00:00
 /**
  * @file ClusteringService.ts
  * @description Реализует логику кластеризации K-Means и их именование через AI.
  * @module ClusteringService
  * 
  * @changelog
- * - 3.0.0 (2025-11-20): [FEATURE/PERFORMANCE] Replaced custom async K-Means with a Web Worker implementation using `ml-kmeans`, completely unblocking the UI thread. This is a planned architectural improvement, and the file size reduction is expected.
+ * - 3.1.0 (2025-11-22): [DIAGNOSTIC] Improved error logging for AI cluster naming failures to provide full error context.
+ * - 3.0.0 (2025-11-20): [FEATURE/PERFORMANCE] Replaced custom async K-Means with a Web Worker implementation using `ml-kmeans`, completely unblocking the UI thread.
  * - 2.0.0 (2025-11-20): [FEATURE/PERFORMANCE] Replaced synchronous `ml-kmeans` with a custom, non-blocking Async K-Means implementation.
- * - 1.5.0 (2025-11-20): [FEATURE/ALGORITHM] Switched K-Means initialization to 'kmeans++'.
  */
 
 import { IndexedFile } from "./indexer";
@@ -54,10 +54,6 @@ export class ClusteringService {
      * @param {IndexedFile[]} files - The files to be clustered, which must have lexical vectors.
      * @param {number} numClusters - The desired number of clusters.
      * @returns {Promise<ClusterResult>} A promise that resolves with the clustering results.
-     * @example
-     * // const files = await indexer.getAllIndexedFiles();
-     * // const result = await clusteringService.buildClusters(files, 15);
-     * // console.log(result.filePathToClusterId);
      */
     public async buildClusters(files: IndexedFile[], numClusters: number): Promise<ClusterResult> {
         return new Promise((resolve, reject) => {
@@ -171,7 +167,7 @@ export class ClusteringService {
         } catch (error) {
             const errorMessage = (error as Error).message;
             const msg = `Ошибка именования кластеров AI: ${errorMessage}`;
-            console.error(`[Clusterer] Ошибка при вызове AI:`, error);
+            console.error(`[Clusterer] Full error object during AI call:`, error); // DIAGNOSTIC: Log the full error object.
             if (dashboard) dashboard.addLogMessage(msg, true);
             else new Notice(msg);
             return [];
