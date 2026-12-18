@@ -11,18 +11,22 @@
   ],
   "scripts": {
     "dev": "node esbuild.config.mjs",
-    "build": "node esbuild.config.mjs production"
+    "build": "node esbuild.config.mjs production",
+    "typecheck": "tsc --noEmit",
+    "test": "npx --yes tsx --test src/TFIDF_Engine.test.ts src/AI/responseParser.test.ts src/utils/pathUtils.test.ts"
   },
   "dependencies": {
     "@google/genai": "^0.14.1",
     "ml-kmeans": "^5.0.0",
     "natural": "^7.0.0",
-    "yaml": "^2.3.4",
     "zod": "^3.23.8"
   },
   "devDependencies": {
     "builtin-modules": "^5.0.0",
     "esbuild": "^0.25.12",
-    "esbuild-plugin-inline-worker": "^0.1.1"
+    "esbuild-plugin-inline-worker": "^0.1.1",
+    "@types/node": "^22.14.0",
+    "obsidian": "latest",
+    "typescript": "^5.8.0"
   }
 }

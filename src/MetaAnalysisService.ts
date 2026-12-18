@@ -39,14 +39,16 @@ export class MetaAnalysisService {
     private dataManager: DataManager;
     private engine: AIEnrichmentEngine;
     private openDashboard: () => Promise<ProcessingDashboardView | null>;
+    private saveSettings: () => Promise<void>;
 
-    constructor(app: App, settings: VaultCortexSettings, indexer: VaultIndexer, dataManager: DataManager, engine: AIEnrichmentEngine, openDashboard: () => Promise<ProcessingDashboardView | null>) {
+    constructor(app: App, settings: VaultCortexSettings, indexer: VaultIndexer, dataManager: DataManager, engine: AIEnrichmentEngine, openDashboard: () => Promise<ProcessingDashboardView | null>, saveSettings: () => Promise<void>) {
         this.app = app;
         this.settings = settings;
         this.indexer = indexer;
         this.dataManager = dataManager;
         this.engine = engine;
         this.openDashboard = openDashboard;
+        this.saveSettings = saveSettings;
     }
     
     /**
@@ -137,11 +139,8 @@ export class MetaAnalysisService {
             }));
             
             (this.settings as any)[targetField] = newDictionary;
-            await this.settings.saveSettings();
-            
-            // Set stage to 'unified' to unlock the next step in Genesis Workbench
             this.settings.genesisStage = 'unified';
-            await this.settings.saveSettings();
+            await this.saveSettings();
 
             dashboard.addLogMessage(`✅ Унификация завершена. Создано ${newDictionary.length} унифицированных терминов.`);
             

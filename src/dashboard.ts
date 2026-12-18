@@ -27,12 +27,14 @@ export interface DashboardStats {
 }
 
 export class ProcessingDashboardView extends ItemView {
-    private container: HTMLElement;
-    private titleEl: HTMLElement;
-    private progressBar: HTMLProgressElement;
-    private progressText: HTMLElement;
-    private logContainer: HTMLElement;
-    private statsContainer: HTMLElement; // New element to display detailed stats
+    private container!: HTMLElement;
+    private titleEl!: HTMLElement;
+    private progressBar!: HTMLProgressElement;
+    private progressText!: HTMLElement;
+    private logContainer!: HTMLElement;
+    private statsContainer!: HTMLElement;
+    private stopButton: HTMLButtonElement | null = null;
+    private onAbortCallback: (() => void) | null = null; // New element to display detailed stats
 
     constructor(leaf: WorkspaceLeaf) {
         super(leaf);
@@ -64,7 +66,18 @@ export class ProcessingDashboardView extends ItemView {
         this.progressBar.value = 0;
         this.progressText = progressWrapper.createDiv({ cls: 'vcai-progress-text', text: '0/0' });
         
-        const copyButton = topBar.createEl('button', { text: 'Копировать лог' });
+        const actionButtons = topBar.createDiv({ cls: 'vcai-dashboard-actions' });
+        this.stopButton = actionButtons.createEl('button', { text: 'Остановить', cls: 'mod-warning' });
+        this.stopButton.style.display = 'none';
+        this.stopButton.onClickEvent(() => {
+            if (this.onAbortCallback) {
+                this.onAbortCallback();
+                this.addLogMessage('Запрошена остановка обработки...', true);
+                if (this.stopButton) this.stopButton.disabled = true;
+            }
+        });
+
+        const copyButton = actionButtons.createEl('button', { text: 'Копировать лог' });
         copyButton.onClickEvent(() => this.copyLogToClipboard());
 
         this.statsContainer = this.container.createDiv({ cls: 'vcai-stats-container' }); // Initialize new stats container
@@ -76,6 +89,14 @@ export class ProcessingDashboardView extends ItemView {
     
     setTitle(title: string) {
         if(this.titleEl) this.titleEl.setText(title);
+    }
+
+    setAbortHandler(onAbort: (() => void) | null) {
+        this.onAbortCallback = onAbort;
+        if (this.stopButton) {
+            this.stopButton.style.display = onAbort ? 'inline-block' : 'none';
+            this.stopButton.disabled = false;
+        }
     }
 
     updateProgress(processed: number, total: number) {
@@ -153,6 +174,7 @@ export class ProcessingDashboardView extends ItemView {
         style.textContent = `
             .vcai-dashboard { padding: 1rem; display: flex; flex-direction: column; height: 100%; }
             .vcai-dashboard-topbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 1rem 0; }
+            .vcai-dashboard-actions { display: flex; gap: 0.5rem; align-items: center; }
             .vcai-progress-wrapper { display: flex; align-items: center; gap: 1rem; flex-grow: 1; }
             .vcai-progress-wrapper progress { width: 100%; }
             .vcai-progress-text { font-family: var(--font-monospace); }

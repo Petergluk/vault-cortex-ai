@@ -87,9 +87,10 @@ export class VaultCortexSettingTab extends PluginSettingTab {
         
         new Setting(containerEl).setName('Модель для анализа').addDropdown(dd => dd
             .addOption('gemini-2.5-flash', 'Gemini 2.5 Flash').addOption('gemini-2.5-pro', 'Gemini 2.5 Pro').setValue(this.plugin.settings.modelRoles.enrichment)
-            .onChange(async (value: GeminiModel) => { 
-                this.plugin.settings.modelRoles.enrichment = value; 
-                const newRpm = GEMINI_RATE_LIMITS[value] || 10;
+            .onChange(async (value: string) => {
+                const selectedModel = value as GeminiModel;
+                this.plugin.settings.modelRoles.enrichment = selectedModel;
+                const newRpm = GEMINI_RATE_LIMITS[selectedModel] || 10;
                 this.plugin.settings.requestsPerMinute = newRpm;
                 await this.plugin.saveSettings();
                 if (rpmSetting && rpmSetting.components[0]) { (rpmSetting.components[0] as SliderComponent).setValue(newRpm); }
@@ -100,14 +101,14 @@ export class VaultCortexSettingTab extends PluginSettingTab {
         
         new Setting(containerEl).setName('Модель для синтеза').addDropdown(dd => dd
             .addOption('gemini-2.5-pro', 'Gemini 2.5 Pro').addOption('gemini-2.5-flash', 'Gemini 2.5 Flash').setValue(this.plugin.settings.modelRoles.synthesis)
-            .onChange(async (value: GeminiModel) => { this.plugin.settings.modelRoles.synthesis = value; await this.plugin.saveSettings(); }));
+            .onChange(async (value: string) => { this.plugin.settings.modelRoles.synthesis = value as GeminiModel; await this.plugin.saveSettings(); }));
             
         new Setting(containerEl).setName('Макс. токенов ответа (синтез)').addText(text => text.setValue(String(this.plugin.settings.synthesisGenerationConfig.maxOutputTokens))
             .onChange(async (value) => { this.plugin.settings.synthesisGenerationConfig.maxOutputTokens = Number(value) || 8192; await this.plugin.saveSettings(); }));
 
         new Setting(containerEl).setName('Модель для эмбеддингов (Sense_ID)').addDropdown(dd => dd
             .addOption('gemini-embedding-001', 'gemini-embedding-001 (Stable)').setValue(this.plugin.settings.embeddingModel)
-            .onChange(async (value: EmbeddingModel) => { this.plugin.settings.embeddingModel = value; await this.plugin.saveSettings(); }));
+            .onChange(async (value: string) => { this.plugin.settings.embeddingModel = value as EmbeddingModel; await this.plugin.saveSettings(); }));
  
         containerEl.createEl('h3', { text: 'Обработка и API' });
         rpmSetting = new Setting(containerEl).setName('Запросов в минуту (RPM)').addSlider(slider => slider.setLimits(1, 60, 1).setValue(this.plugin.settings.requestsPerMinute).setDynamicTooltip()
@@ -137,8 +138,8 @@ export class VaultCortexSettingTab extends PluginSettingTab {
                 .addOption('latin', 'Только латиница (a-z)')
                 .addOption('cyrillic', 'Только кириллица (а-я)')
                 .setValue(this.plugin.settings.tokenizerMode)
-                .onChange(async (value: TokenizerMode) => {
-                    this.plugin.settings.tokenizerMode = value;
+                .onChange(async (value: string) => {
+                    this.plugin.settings.tokenizerMode = value as TokenizerMode;
                     await this.plugin.saveSettings();
                     new Notice('Режим анализатора изменен. Запустите принудительную переиндексацию для применения.');
                 })

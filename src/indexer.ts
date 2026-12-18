@@ -118,20 +118,27 @@
             await this.tfidfEngine.processCorpus(corpus);
 
             let indexedFiles: IndexedFile[] = [];
-            const embeddings: Record<string, number[]> = {};
+            const existingEmbeddings = this.index?.embeddings || {};
+            const activeSenseIds = new Set<string>();
+            const mergedEmbeddings: Record<string, number[]> = {};
 
             for (let i = 0; i < totalFiles; i++) {
                 const file = files[i];
                 try {
                     const indexed = await this.indexFile(file);
-                     if (indexed) {
+                    if (indexed) {
                         indexedFiles.push(indexed);
-                         if (indexed.metadata?.sense_id && indexed.metadata?.embedding) {
-                             const plainSenseId = this.extractPlainSenseId(indexed.metadata.sense_id) || indexed.metadata.sense_id;
-                             embeddings[plainSenseId] = indexed.metadata.embedding;
-                             delete indexed.metadata.embedding;
-                         }
-                     }
+                        if (indexed.metadata?.sense_id) {
+                            const plainSenseId = this.extractPlainSenseId(indexed.metadata.sense_id) || indexed.metadata.sense_id;
+                            activeSenseIds.add(plainSenseId);
+                            if (indexed.metadata?.embedding) {
+                                mergedEmbeddings[plainSenseId] = indexed.metadata.embedding;
+                                delete indexed.metadata.embedding;
+                            } else if (existingEmbeddings[plainSenseId]) {
+                                mergedEmbeddings[plainSenseId] = existingEmbeddings[plainSenseId];
+                            }
+                        }
+                    }
                 } catch (error) { console.error(`[Indexer] Ошибка индексации ${file.path}:`, error); }
 
                 if (i % CHUNK_SIZE === 0) {
@@ -143,13 +150,19 @@
                 }
             }
 
+            for (const [sid, vec] of Object.entries(existingEmbeddings)) {
+                if (activeSenseIds.has(sid) && !mergedEmbeddings[sid]) {
+                    mergedEmbeddings[sid] = vec;
+                }
+            }
+
             const stats = this.calculateStats(indexedFiles);
             this.index = {
                 version: '4.0.0',
                 indexed_at: new Date().toISOString(),
                 stats,
                 files: indexedFiles,
-                embeddings: this.index?.embeddings || {},
+                embeddings: mergedEmbeddings,
                 tfidfState: this.tfidfEngine.getState()
             };
 
@@ -414,7 +427,7 @@
          const cleanedTags = tagsArray.map(tag => tag.trim().replace(/^#/, '')).filter(tag => tag.length > 0);
          return cleanedTags.length > 0 ? cleanedTags : undefined;
      }
- 	private calculateHash(content: string): string { let hash = 0; for (let i = 0; i < content.length; i++) { const char = content.charCodeAt(i); hash = ((hash << 5) - hash) + char; hash |= 0; } return hash.toString(16); }
+	private calculateHash(content: string): string { let hash = 0; for (let i = 0; i < content.length; i++) { const char = content.charCodeAt(i); hash = ((hash << 5) - hash) + char; hash |= 0; } return (hash >>> 0).toString(16); }
  	private calculateStats(files: IndexedFile[]): VaultIndex['stats'] { const uniqueTags = new Set<string>(); let withAiMetadata = 0; files.forEach(file => { if (file.metadata?.sense_id || file.metadata?.suggested_path) { withAiMetadata++; } file.metadata?.tags?.forEach(tag => uniqueTags.add(tag)); }); return { total_files: files.length, with_ai_metadata: withAiMetadata, unique_tags: uniqueTags.size }; }
  	
      public async loadIndex(): Promise<void> {

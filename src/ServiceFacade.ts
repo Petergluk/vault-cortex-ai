@@ -142,18 +142,20 @@ export class ServiceFacade {
         
         this.settings.useTaxonomyInAnalysis = false;
         await this.plugin.saveSettings();
-        
-        const { successCount } = await this.engine.analyzeFiles(files);
-        
-        if (successCount > 0) {
-            this.settings.genesisStage = 'scouted';
-            new Notice(`Первичная таксономификация завершена. Обработано ${successCount} файлов.`);
-        } else {
-            new Notice('Ни один файл не был обработан. Этап Genesis не изменен.');
+
+        try {
+            const { successCount } = await this.engine.analyzeFiles(files);
+
+            if (successCount > 0) {
+                this.settings.genesisStage = 'scouted';
+                new Notice(`Первичная таксономификация завершена. Обработано ${successCount} файлов.`);
+            } else {
+                new Notice('Ни один файл не был обработан. Этап Genesis не изменен.');
+            }
+        } finally {
+            this.settings.useTaxonomyInAnalysis = true;
+            await this.plugin.saveSettings();
         }
-        
-        this.settings.useTaxonomyInAnalysis = true; 
-        await this.plugin.saveSettings();
     }
     
     public async runFinalClassificationInVault() {

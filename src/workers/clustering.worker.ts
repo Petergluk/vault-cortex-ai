@@ -38,7 +38,7 @@ ctx.onmessage = (event: MessageEvent<ClusteringMessage>) => {
 
         // Map the file paths to their assigned cluster IDs.
         const clusterMapping: [string, number][] = [];
-        kmeansResult.clusters.forEach((clusterId, index) => {
+        kmeansResult.clusters.forEach((clusterId: number, index: number) => {
             clusterMapping.push([filePaths[index], clusterId]);
         });
 
@@ -61,3 +61,6 @@ ctx.onmessage = (event: MessageEvent<ClusteringMessage>) => {
         });
     }
 };
+
+// Export constructor type for TypeScript; esbuild-plugin-inline-worker replaces this import with an inline Worker constructor.
+export default null as unknown as { new (): Worker };

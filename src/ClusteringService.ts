@@ -18,7 +18,7 @@ import { AIEnrichmentEngine } from "./engine";
 import { VaultCortexSettings, ClusterNameItem } from "./settings";
 import { ProcessingDashboardView } from "./dashboard";
 import { z } from "zod";
-import ClusteringWorker from './workers/clustering.worker?worker';
+import ClusteringWorker from './workers/clustering.worker';
 
 
 export interface ClusterResult {
@@ -70,9 +70,9 @@ export class ClusteringService {
 
             const worker = new ClusteringWorker();
 
-            worker.onmessage = (event) => {
+            worker.onmessage = (event: MessageEvent<{ success: boolean; payload?: { clusterMapping: [string, number][]; clusterCentroids: number[][] }; error?: string }>) => {
                 const { success, payload, error } = event.data;
-                if (success) {
+                if (success && payload) {
                     const filePathToClusterId = new Map<string, number>(payload.clusterMapping);
                     console.log(`[Clusterer] Clustering successful. Found ${payload.clusterCentroids.length} centroids.`);
                     resolve({
@@ -85,7 +85,7 @@ export class ClusteringService {
                 worker.terminate();
             };
 
-            worker.onerror = (event) => {
+            worker.onerror = (event: ErrorEvent) => {
                 reject(new Error(`Clustering Worker error: ${event.message}`));
                 worker.terminate();
             };

@@ -13,7 +13,8 @@ import { App, Modal, Setting } from 'obsidian';
  * @description Асинхронное модальное окно для подтверждения действия.
  */
 class ConfirmModal extends Modal {
-    private resolve: (value: boolean) => void;
+    private resolve!: (value: boolean) => void;
+    private resolved = false;
     private result: Promise<boolean>;
 
     constructor(app: App, private title: string, private message: string, private isWarning: boolean = false) {
@@ -21,6 +22,13 @@ class ConfirmModal extends Modal {
         this.result = new Promise(resolve => {
             this.resolve = resolve;
         });
+    }
+
+    private settle(value: boolean) {
+        if (!this.resolved) {
+            this.resolved = true;
+            this.resolve(value);
+        }
     }
 
     onOpen() {
@@ -32,24 +40,21 @@ class ConfirmModal extends Modal {
             .addButton(btn => btn
                 .setButtonText("Отмена")
                 .onClick(() => {
-                    this.resolve(false);
+                    this.settle(false);
                     this.close();
                 }))
-            .addButton(btn => btn
-                .setButtonText(this.isWarning ? "Продолжить и Удалить" : "Подтвердить")
-                .setCta()
-                .setWarning(this.isWarning)
-                .onClick(() => {
-                    this.resolve(true);
+            .addButton(btn => {
+                btn.setButtonText(this.isWarning ? "Продолжить и Удалить" : "Подтвердить").setCta();
+                if (this.isWarning) btn.setWarning();
+                btn.onClick(() => {
+                    this.settle(true);
                     this.close();
-                }));
+                });
+            });
     }
 
     onClose() {
-        // Убедимся, что Promise разрешен, если модальное окно закрыто пользователем (например, через Esc)
-        if (!this.result.isResolved) { 
-            this.resolve(false);
-        }
+        this.settle(false);
         this.contentEl.empty();
     }
 

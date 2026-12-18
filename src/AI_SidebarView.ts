@@ -11,12 +11,13 @@
  * - 1.1.2 (2025-11-18): [FEATURE/SYNC] Subscribed to the global index update event for automatic metadata refresh.
  */
 
-import { ItemView, WorkspaceLeaf, TFile, MarkdownRenderer, Notice } from 'obsidian';
+import { ItemView, WorkspaceLeaf, TFile, MarkdownRenderer, Notice, normalizePath } from 'obsidian';
 import { VaultIndexer, IndexedFile } from './indexer';
 import { AIEnrichmentEngine } from './engine';
 import { VIEW_TYPE_AI_SIDEBAR } from './browser/types';
 import VaultCortex from './main';
 import { VaultCortexEventEmitter } from './utils/EventEmitter';
+import { sanitizeVaultFolderPath } from './utils/pathUtils';
 
 export { VIEW_TYPE_AI_SIDEBAR };
 
@@ -36,8 +37,8 @@ interface SimilarFileLink {
  */
 export class AISidebarView extends ItemView {
     private file: TFile | null = null;
-    private metadataContainer: HTMLElement;
-    private similarFilesContainer: HTMLElement;
+    private metadataContainer!: HTMLElement;
+    private similarFilesContainer!: HTMLElement;
     private engine: AIEnrichmentEngine;
     private indexer: VaultIndexer;
     private events: VaultCortexEventEmitter;
@@ -75,7 +76,7 @@ export class AISidebarView extends ItemView {
         this.addStyles();
     }
     
-    onClose() {
+    async onClose(): Promise<void> {
         this.events.off(VaultCortex.EVENT_INDEX_UPDATED, this.handleIndexUpdate);
     }
     
@@ -115,10 +116,13 @@ export class AISidebarView extends ItemView {
         metaEl.createEl('h4', { text: 'Текущие Координаты Смысла' });
         
         const list = metaEl.createEl('ul');
-        const addListItem = (key: keyof typeof metadata, label: string) => {
-            if (metadata && metadata[key]) {
-                const value = (metadata[key] instanceof Array) ? (metadata[key] as string[]).join(', ') : String(metadata[key]);
-                list.createEl('li').createSpan({ text: `${label}: `, cls: 'vcai-meta-label' }).createSpan({ text: value });
+        const addListItem = (key: keyof NonNullable<IndexedFile['metadata']>, label: string) => {
+            if (metadata && metadata[key] !== undefined) {
+                const rawVal = metadata[key];
+                const value = Array.isArray(rawVal) ? rawVal.join(', ') : String(rawVal);
+                const li = list.createEl('li');
+                li.createSpan({ text: `${label}: `, cls: 'vcai-meta-label' });
+                li.createSpan({ text: value });
             }
         };
 
@@ -207,19 +211,21 @@ export class AISidebarView extends ItemView {
         const suggestedPath = indexedFile.metadata?.suggested_path;
         if (!suggestedPath || !this.file) return;
         
-        if (suggestedPath.includes('..') || suggestedPath.startsWith('/')) {
+        const cleanFolder = sanitizeVaultFolderPath(suggestedPath);
+        if (!cleanFolder) {
              new Notice(`Ошибка безопасности: Недопустимый путь "${suggestedPath}"`);
              return;
         }
+        const safeFolder = normalizePath(cleanFolder);
 
         const targetFile = this.app.vault.getAbstractFileByPath(indexedFile.path);
         if (!(targetFile instanceof TFile)) { new Notice(`Файл не найден: ${indexedFile.path}`); return; }
 
-        const newPath = `${suggestedPath}/${targetFile.name}`;
+        const newPath = normalizePath(`${safeFolder}/${targetFile.name}`);
         
         try {
-            if (!await this.app.vault.adapter.exists(suggestedPath)) {
-                await this.app.vault.createFolder(suggestedPath);
+            if (!await this.app.vault.adapter.exists(safeFolder)) {
+                await this.app.vault.createFolder(safeFolder);
             }
             
             await this.app.fileManager.renameFile(targetFile, newPath);

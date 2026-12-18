@@ -12,38 +12,20 @@
  */
 
 import { App, TFile, Notice, stringifyYaml, FrontMatterCache } from 'obsidian';
-import { GoogleGenAI, GenerateContentResponse, GenerationConfig } from '@google/genai';
+import { GoogleGenAI, GenerateContentConfig } from '@google/genai';
 import { VaultIndexer, FileMetadata } from './indexer';
-import { VaultCortexSettings, GeminiModel, ApiKeyEntry } from './settings';
+import { VaultCortexSettings, GeminiModel, ApiKeyEntry, GenerationConfig } from './settings';
 import { DataManager } from './DataManager';
 import { ProcessingDashboardView, DashboardStats } from './dashboard';
 import { AIProcessingStrategy, FileWithContent, TextAnalyzerStrategy, CategorizerStrategy } from './AI/strategies';
-import { z, ZodError } from 'zod';
+import { AIProcessingResult, parseBatchResponse } from './AI/responseParser';
 import { KeyManager } from './KeyManager';
 
-// --- ZOD SCHEMA FOR AI RESPONSE VALIDATION ---
-
-const TagsSchema = z.union([
-    z.string().transform(s => s.split(',').map(tag => tag.trim()).filter(t => t.length > 0)),
-    z.array(z.string()).optional(),
-]).optional();
-
-const AIProcessingResultSchema = z.object({
-    filename: z.string().min(1, "filename is required"),
-    suggested_path: z.string().optional(),
-    tags: TagsSchema,
-    content_type: z.string().optional(),
-    status: z.string().optional(),
-    project: z.string().optional(),
-    quality_score: z.union([z.number().int().min(1).max(10), z.string()]).optional().transform(val => {
-        if (typeof val === 'string') return parseInt(val) || undefined;
-        return val;
-    }),
-    summary: z.string().optional(),
-    sense_id: z.string().optional(),
-}).passthrough(); // Allow extra fields without breaking
-
-type AIProcessingResult = z.infer<typeof AIProcessingResultSchema>;
+export interface GeminiCallOptions {
+    responseMimeType?: string | null;
+    signal?: AbortSignal;
+    apiKeyEntry?: ApiKeyEntry;
+}
 // ---------------------------------------------
 
 export class AIEnrichmentEngine {
@@ -93,6 +75,7 @@ export class AIEnrichmentEngine {
         
         dashboard.clear();
         dashboard.setTitle(operationName);
+        dashboard.setAbortHandler(() => this.abortController?.abort());
         
         let processedCount = 0;
         let totalSkipped = 0;
@@ -148,6 +131,7 @@ export class AIEnrichmentEngine {
             new Notice(errorMessage);
             console.error(errorMessage, error);
         } finally {
+            dashboard.setAbortHandler(null);
             this.abortController = null;
         }
         return { successCount: processedCount, skippedCount: totalSkipped };
@@ -169,20 +153,33 @@ export class AIEnrichmentEngine {
                 const prompt = strategy.buildPrompt(payload);
                 const batchFilePaths = batch.map(item => item.file.path);
                 
-                const { responseText, logFilePath } = await this.callGeminiAPI(prompt, model, batchFilePaths, strategy.promptTemplate.id, config);
+                if (this.abortController?.signal.aborted) {
+                    throw new Error('Обработка прервана пользователем.');
+                }
+
+                const { responseText, logFilePath } = await this.callGeminiAPI(
+                    prompt,
+                    model,
+                    batchFilePaths,
+                    strategy.promptTemplate.id,
+                    config,
+                    60000,
+                    {
+                        signal: this.abortController?.signal,
+                        apiKeyEntry,
+                    }
+                );
                 if (logFilePath) {
                     dashboard.addLogMessage(`API запрос успешен. [Смотреть лог](obsidian://open?path=${encodeURIComponent(logFilePath)})`);
                 }
                 
-                await this.keyManager.reportSuccess(apiKeyEntry.id);
-                return this.parseBatchResponse(responseText);
+                return parseBatchResponse(responseText);
 
             } catch (error) {
                 const errorMessage = (error as Error).message || String(error);
                 console.error(`Ошибка при вызове AI (попытка ${attempts}/${maxAttempts}):`, error);
-
-                if (apiKeyEntry) {
-                    await this.keyManager.reportFailure(apiKeyEntry.id, error as Error);
+                if (this.abortController?.signal.aborted) {
+                    throw error;
                 }
 
                 const isKeyRelatedError = errorMessage.includes('429') || errorMessage.includes('403') || errorMessage.includes('401');
@@ -284,29 +281,57 @@ export class AIEnrichmentEngine {
         return batches;
 	}
 
-	public async callGeminiAPI(prompt: string, modelName: GeminiModel | string, batchFilePaths: string[], promptId: string, generationConfig: GenerationConfig, timeoutMs: number = 60000): Promise<{responseText: string, logFilePath: string | null}> {
-		const apiKeyEntry = await this.keyManager.getNextKey();
+	public async callGeminiAPI(
+        prompt: string,
+        modelName: GeminiModel | string,
+        batchFilePaths: string[],
+        promptId: string,
+        generationConfig: GenerationConfig,
+        timeoutMs: number = 60000,
+        options: GeminiCallOptions = {}
+    ): Promise<{responseText: string, logFilePath: string | null}> {
+		const apiKeyEntry = options.apiKeyEntry || await this.keyManager.getNextKey();
         if(!apiKeyEntry) throw new Error('Нет доступных или ВКЛЮЧЕННЫХ API ключей.');
         
+        const responseMimeType = options.responseMimeType === undefined ? 'application/json' : options.responseMimeType;
+        const finalConfig: GenerateContentConfig = {
+            temperature: generationConfig.temperature,
+            topP: generationConfig.topP,
+            maxOutputTokens: generationConfig.maxOutputTokens,
+        };
+        if (responseMimeType) {
+            finalConfig.responseMimeType = responseMimeType;
+        }
+
         let logFilePath: string | null = null;
         if (this.settings.debugModeEnabled) {
             logFilePath = await this._logDebugData(prompt, "Pending...", modelName, batchFilePaths, promptId, generationConfig);
         }
 
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), timeoutMs); 
+        const externalSignal = options.signal;
+        const onExternalAbort = () => controller.abort();
+        if (externalSignal) {
+            if (externalSignal.aborted) {
+                controller.abort();
+            } else {
+                externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+            }
+        }
+        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+        finalConfig.abortSignal = controller.signal;
         
         try {
-            const ai = new GoogleGenAI(apiKeyEntry.key);
-            const finalConfig = { ...generationConfig, responseMimeType: "application/json" };
-            
-            const model = ai.getGenerativeModel({ model: modelName, generationConfig: finalConfig });
-            const result = await model.generateContent({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: finalConfig });
+            const ai = new GoogleGenAI({ apiKey: apiKeyEntry.key });
+            const response = await ai.models.generateContent({
+                model: modelName,
+                contents: prompt,
+                config: finalConfig,
+            });
 
             clearTimeout(timeoutId);
 
-            const response = result.response;
-            const responseText = response.text();
+            const responseText = response.text || '';
 
             if (this.settings.debugModeEnabled && logFilePath) { await this._appendToLogFile(logFilePath, responseText); }
             if (response.promptFeedback?.blockReason) throw new Error(`AI request blocked: ${response.promptFeedback.blockReason}`);
@@ -318,10 +343,18 @@ export class AIEnrichmentEngine {
 
         } catch (error) {
             clearTimeout(timeoutId);
-            await this.keyManager.reportFailure(apiKeyEntry.id, error as Error);
-            const errorMessage = (error as Error).message || String(error);
+            if (!externalSignal?.aborted) {
+                await this.keyManager.reportFailure(apiKeyEntry.id, error as Error);
+            }
+            const errorMessage = controller.signal.aborted && !externalSignal?.aborted
+                ? `Gemini API timeout after ${timeoutMs}ms`
+                : ((error as Error).message || String(error));
             console.error("Ошибка Gemini API:", error);
             throw new Error(`Ошибка Gemini API: ${errorMessage}`);
+        } finally {
+            if (externalSignal) {
+                externalSignal.removeEventListener('abort', onExternalAbort);
+            }
         }
 	}
     
@@ -342,14 +375,16 @@ export class AIEnrichmentEngine {
             textToSend = `${text.substring(0, halfLimit)}\n\n... [TRUNCATED] ...\n\n${text.substring(text.length - halfLimit)}`;
         }
         try {
-            const ai = new GoogleGenAI(apiKeyEntry.key);
-            const model = ai.getGenerativeModel({ model: modelName });
-            const result = await model.embedContent({ content: { role: "user", parts: [{ text: textToSend }] } });
+            const ai = new GoogleGenAI({ apiKey: apiKeyEntry.key });
+            const result = await ai.models.embedContent({
+                model: modelName,
+                contents: textToSend,
+            });
 
-            const embedding = result.embedding;
-            if (embedding?.values) {
+            const values = result.embeddings?.[0]?.values;
+            if (values && values.length > 0) {
                 await this.keyManager.reportSuccess(apiKeyEntry.id);
-                return embedding.values;
+                return values;
             }
             console.warn(`Embedding API (${modelName}) вернул пустой результат.`);
             return null;
@@ -388,42 +423,7 @@ export class AIEnrichmentEngine {
         } catch (error) { console.error(`Failed to append to log file ${filePath}:`, error); }
     }
     
-	private parseBatchResponse(responseJson: string): AIProcessingResult[] {
-        let parsed: unknown;
-        try {
-            const match = responseJson.match(/```json\n([\s\S]*?)\n```/);
-            const cleanJsonText = match ? match[1] : responseJson;
-            parsed = JSON.parse(cleanJsonText.trim());
 
-        } catch (e) {
-            const recoverableResults: AIProcessingResult[] = [];
-            const objectCandidates = responseJson.match(/{[\s\S]*?}/g);
-            if (!objectCandidates) {
-                throw new Error('AI returned non-JSON response that could not be recovered.');
-            }
-            for (const candidate of objectCandidates) {
-                try {
-                    const validatedObject = AIProcessingResultSchema.parse(JSON.parse(candidate));
-                    recoverableResults.push(validatedObject);
-                } catch (error) { /* ignore invalid candidates */ }
-            }
-            if (recoverableResults.length > 0) return recoverableResults;
-            throw new Error(`Failed to parse batch response: ${(e as Error).message}. Raw: ${responseJson.substring(0, 200)}`);
-        }
-
-        try {
-            const arrayToValidate = Array.isArray(parsed) ? parsed : [parsed];
-            return z.array(AIProcessingResultSchema).parse(arrayToValidate);
-
-        } catch (error) {
-            const errorMessage = error instanceof ZodError 
-                ? `Validation error: ${error.issues.map(i => i.message).join('; ')}`
-                : (error as Error).message;
-            
-            console.error("Zod Validation Failed:", error);
-            throw new Error(`Invalid batch response structure: ${errorMessage}`);
-        }
-	}
 
 	private async updateFile(file: TFile, result: AIProcessingResult, modelUsed: string): Promise<void> {
 		try {
@@ -478,6 +478,6 @@ export class AIEnrichmentEngine {
         return { filesToProcess, skippedCount: files.length - filesToProcess.length };
 	}
 
-    private calculateHash(content: string): string { let hash = 0; for (let i = 0; i < content.length; i++) { const char = content.charCodeAt(i); hash = ((hash << 5) - hash) + char; hash |= 0; } return hash.toString(16); }
+    private calculateHash(content: string): string { let hash = 0; for (let i = 0; i < content.length; i++) { const char = content.charCodeAt(i); hash = ((hash << 5) - hash) + char; hash |= 0; } return (hash >>> 0).toString(16); }
 	private sleep(ms: number): Promise<void> { return new Promise(resolve => setTimeout(resolve, ms)); }
 }

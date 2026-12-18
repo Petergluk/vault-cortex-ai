@@ -11,6 +11,7 @@
  */
 
 import { VaultCortexSettings, ApiKeyEntry } from "./settings";
+import { maskApiKey } from "./utils/pathUtils";
 
 /**
  * @class KeyManager
@@ -30,7 +31,15 @@ export class KeyManager {
      */
     public async getNextKey(): Promise<ApiKeyEntry> {
         if (this.settings.debugModeEnabled) {
-            console.log('[KeyManager] Available keys in settings:', JSON.stringify(this.settings.apiKeys, null, 2));
+            const safeKeys = this.settings.apiKeys.map(k => ({
+                id: k.id,
+                name: k.name,
+                enabled: k.enabled,
+                key: maskApiKey(k.key),
+                successCount: k.successCount,
+                failureCount: k.failureCount
+            }));
+            console.log('[KeyManager] Available keys in settings:', JSON.stringify(safeKeys, null, 2));
         }
 
         const availableKeys = this.settings.apiKeys.filter(k => k.enabled);

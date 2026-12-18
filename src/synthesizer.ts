@@ -159,7 +159,9 @@ export class DuplicateSynthesizer {
                 modelToUse, 
                 files.map(f => f.path), 
                 'note_synthesizer', 
-                this.settings.synthesisGenerationConfig
+                this.settings.synthesisGenerationConfig,
+                60000,
+                { responseMimeType: null }
             );
             
             if (!responseText || responseText.trim().length < 50) {
@@ -172,9 +174,17 @@ export class DuplicateSynthesizer {
             const synthesisTime = new Date().toISOString().slice(0, 10);
             
             // Generate a more meaningful file name: Use the common part of the names or a generic term
-            const baseName = files[0].basename.replace(/[^a-zA-Zа-яА-Я0-9]+/g, '_').slice(0, 20);
-            const synthesizedFileName = `Синтез_${baseName}_${synthesisTime}.md`;
-            const masterPath = files[0].parent?.path ? `${files[0].parent.path}/${synthesizedFileName}` : synthesizedFileName;
+            const baseName = files[0].basename.replace(/[^a-zA-Zа-яА-Я0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 20) || 'note';
+            const parentFolder = files[0].parent && !files[0].parent.isRoot() ? files[0].parent.path : '';
+            let masterPath = parentFolder
+                ? `${parentFolder}/Синтез_${baseName}_${synthesisTime}.md`
+                : `Синтез_${baseName}_${synthesisTime}.md`;
+            let counter = 1;
+            while (this.app.vault.getAbstractFileByPath(masterPath) || await this.app.vault.adapter.exists(masterPath)) {
+                const numberedName = `Синтез_${baseName}_${synthesisTime}_${counter}.md`;
+                masterPath = parentFolder ? `${parentFolder}/${numberedName}` : numberedName;
+                counter++;
+            }
             
             // Add Frontmatter to the synthesized content
             const sourceLinks = files.map(f => `  - "[[${f.path}]]"`).join('\n');

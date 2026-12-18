@@ -419,12 +419,13 @@ function renderTreeItem(tab: VaultCortexSettingTab, container: HTMLElement, node
     });
 
     if (hasChildren) {
-        childrenContainer = itemEl.createDiv('vait-tree-children');
+        const subContainer = itemEl.createDiv('vait-tree-children');
+        childrenContainer = subContainer;
         if (node.isCollapsed) {
-            childrenContainer.addClass('is-hidden');
+            subContainer.addClass('is-hidden');
         }
         node.subfolders.forEach((child: any, childIndex: number) => {
-            renderTreeItem(tab, childrenContainer, child, node.subfolders, childIndex, renderCallback);
+            renderTreeItem(tab, subContainer, child, node.subfolders, childIndex, renderCallback);
         });
     }
 }

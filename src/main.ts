@@ -27,23 +27,24 @@ import { ServiceFacade } from './ServiceFacade';
 import { FilePatcher } from './FilePatcher'; 
 import { ClusteringService } from './ClusteringService';
 import { UXDialogs } from './utils/UXDialogs';
+import { isValidSenseId } from './utils/pathUtils';
 import { VaultCortexEventEmitter } from './utils/EventEmitter';
 import { KeyManager } from './KeyManager';
 
 export default class VaultCortex extends Plugin {
-	settings: VaultCortexSettings;
-    
-	indexer: VaultIndexer;
-	enrichmentEngine: AIEnrichmentEngine;
-    synthesizer: DuplicateSynthesizer;
-    dataManager: DataManager;
-    metaAnalysisService: MetaAnalysisService;
-    patcher: FilePatcher; 
-    clusteringService: ClusteringService;
-    keyManager: KeyManager;
-    
-    public services: ServiceFacade;
-    public events: VaultCortexEventEmitter;
+	settings!: VaultCortexSettings;
+
+	indexer!: VaultIndexer;
+	enrichmentEngine!: AIEnrichmentEngine;
+    synthesizer!: DuplicateSynthesizer;
+    dataManager!: DataManager;
+    metaAnalysisService!: MetaAnalysisService;
+    patcher!: FilePatcher;
+    clusteringService!: ClusteringService;
+    keyManager!: KeyManager;
+
+    public services!: ServiceFacade;
+    public events!: VaultCortexEventEmitter;
     
     private debouncedIndexUpdate: ((file: TFile) => void) | null = null;
 
@@ -53,7 +54,7 @@ export default class VaultCortex extends Plugin {
         
         this.initializeServices();
 
-		this.registerView(VIEW_TYPE_VISUAL_BROWSER, (leaf) => new VisualNoteBrowser(leaf, this.settings, this.indexer, this.enrichmentEngine, this.events));
+		this.registerView(VIEW_TYPE_VISUAL_BROWSER, (leaf) => new VisualNoteBrowser(leaf, this.settings, this.indexer, this.enrichmentEngine, this.synthesizer, this.events));
 		this.registerView(VIEW_TYPE_PROCESSING_DASHBOARD, (leaf) => new ProcessingDashboardView(leaf));
         this.registerView(VIEW_TYPE_AI_SIDEBAR, (leaf) => new AISidebarView(leaf, this.enrichmentEngine, this.indexer, this.events));
 		
@@ -88,7 +89,7 @@ export default class VaultCortex extends Plugin {
 		this.enrichmentEngine = new AIEnrichmentEngine(this.app, this.settings, this.dataManager, this.indexer, this.keyManager, this.openDashboard.bind(this));
         this.synthesizer = new DuplicateSynthesizer(this.app, this.settings, this.indexer, this.enrichmentEngine, this.openDashboard.bind(this));
         this.clusteringService = new ClusteringService(this.settings, this.enrichmentEngine);
-        this.metaAnalysisService = new MetaAnalysisService(this.app, this.settings, this.indexer, this.dataManager, this.enrichmentEngine, this.openDashboard.bind(this));
+        this.metaAnalysisService = new MetaAnalysisService(this.app, this.settings, this.indexer, this.dataManager, this.enrichmentEngine, this.openDashboard.bind(this), this.saveSettings.bind(this));
         
         this.services = new ServiceFacade(this, this.getFilesFromFolder.bind(this));
     }
@@ -173,11 +174,11 @@ export default class VaultCortex extends Plugin {
             }
         });
         this.registerObsidianProtocolHandler("vault-cortex-ai", async (params) => {
-            if (params.action === 'similar' && params.sense_id) {
+            if (params.action === 'similar' && isValidSenseId(params.sense_id)) {
                 const activeFile = this.app.workspace.getActiveFile();
                 const sourceFileName = activeFile ? activeFile.basename : params.sense_id;
-                await this.showSimilarFilesInBrowser(sourceFileName, params.sense_id);
-            } else { new Notice(`Неизвестное действие для Vault Cortex AI: ${params.action}`); }
+                await this.showSimilarFilesInBrowser(sourceFileName, params.sense_id.trim());
+            } else { new Notice(`Некорректный или неизвестный запрос Vault Cortex AI: ${params.action || 'empty'}`); }
         });
     }
 

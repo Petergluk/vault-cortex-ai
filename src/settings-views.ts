@@ -46,13 +46,18 @@ export async function renderGenesisWorkbenchView(tab: VaultCortexSettingTab, con
     containerEl.createEl('h4', { text: 'Пошаговый Процесс' });
 
     new Setting(containerEl).setName('ШАГ 1: Первичная Таксономификация').setDesc('AI анализирует хранилище и генерирует метаданные в свободном режиме.')
-        .addButton(btn => btn.setButtonText('Запустить Шаг 1').setDisabled(currentStage !== 'initial' && currentStage !== 'classified')
-            .setCta(currentStage === 'initial' || currentStage === 'classified')
-            .onClick(async () => { await tab.plugin.services.runScoutingAnalysisInVault(); tab.display(); }));
+        .addButton(btn => {
+            btn.setButtonText('Запустить Шаг 1').setDisabled(currentStage !== 'initial' && currentStage !== 'classified');
+            if (currentStage === 'initial' || currentStage === 'classified') btn.setCta();
+            btn.onClick(async () => { await tab.plugin.services.runScoutingAnalysisInVault(); tab.display(); });
+        });
     
     new Setting(containerEl).setName('ШАГ 2: AI-Унификация Терминов').setDesc('AI автоматически сгруппирует сырые термины и создаст унифицированные словари.')
-        .addButton(btn => btn.setButtonText('Запустить Шаг 2').setDisabled(currentStage !== 'scouted').setCta(currentStage === 'scouted')
-            .onClick(async () => { await tab.plugin.services.runTaxonomyUnification(); tab.display(); }));
+        .addButton(btn => {
+            btn.setButtonText('Запустить Шаг 2').setDisabled(currentStage !== 'scouted');
+            if (currentStage === 'scouted') btn.setCta();
+            btn.onClick(async () => { await tab.plugin.services.runTaxonomyUnification(); tab.display(); });
+        });
     
     if (currentStage === 'unified') {
         new Setting(containerEl).setName('Шаг 2.5: Ручная Проверка').setDesc('Нажмите, чтобы перейти на вкладку "Таксономия" и проверить словари.')
