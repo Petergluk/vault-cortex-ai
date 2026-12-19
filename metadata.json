@@ -1,5 +1,0 @@
-{
-  "name": "Vault Cortex AI",
-  "description": "An Obsidian plugin to automatically generate summaries, tags, and categories for your notes using the Gemini API.",
-  "requestFramePermissions": []
-}
