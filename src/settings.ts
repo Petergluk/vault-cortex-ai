@@ -15,11 +15,14 @@ import { DEFAULT_PROMPTS, DEFAULT_CONTENT_TYPES, DEFAULT_STATUSES, DEFAULT_PROJE
 import { DictionaryItem, PromptItem } from './defaults';
 import { SortField } from './browser/types';
 
-export type GeminiModel = 'gemini-2.5-pro' | 'gemini-2.5-flash' | 'gemini-2.5-flash-latest' | 'gemini-2.5-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-flash-lite-preview';
+export type GeminiModel = 'gemini-3.1-pro-preview' | 'gemini-3-pro-preview' | 'gemini-3-flash-preview' | 'gemini-2.5-pro' | 'gemini-2.5-flash' | 'gemini-2.5-flash-latest' | 'gemini-2.5-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-flash-lite-preview';
 export type EmbeddingModel = 'gemini-embedding-001' | 'gemini-embedding-exp-03-07';
 export type TokenizerMode = 'unicode' | 'latin' | 'cyrillic';
 
 export const GEMINI_RATE_LIMITS: Record<GeminiModel, number> = {
+    'gemini-3.1-pro-preview': 2,
+    'gemini-3-pro-preview': 2,
+    'gemini-3-flash-preview': 10,
     'gemini-2.5-pro': 2,
     'gemini-2.5-flash': 10,
     'gemini-2.5-flash-latest': 10,
@@ -28,10 +31,10 @@ export const GEMINI_RATE_LIMITS: Record<GeminiModel, number> = {
     'gemini-2.5-flash-lite-preview': 15,
 };
 
-export interface GenerationConfig { 
-    temperature: number; 
-    topP: number; 
-    maxOutputTokens: number; 
+export interface GenerationConfig {
+    temperature: number;
+    topP: number;
+    maxOutputTokens: number;
 }
 
 export type GenesisStage = 'initial' | 'scouted' | 'unified' | 'classified';
@@ -56,6 +59,16 @@ export interface ApiKeyEntry {
     lastUsed: number; // timestamp
 }
 
+export interface PendingTaxonomyItem {
+    name: string;
+    count: number;
+}
+
+export interface PendingTagMergeItem {
+    targetTag: string;
+    sourceTags: string[];
+}
+
 export interface VaultCortexSettings {
     apiKeys: ApiKeyEntry[];
     excludeFolders: string[];
@@ -63,6 +76,12 @@ export interface VaultCortexSettings {
     statuses: DictionaryItem[];
     projects: DictionaryItem[];
     qualityScale: DictionaryItem[];
+    pendingTaxonomyReview: {
+        contentTypes: PendingTaxonomyItem[];
+        statuses: PendingTaxonomyItem[];
+        projects: PendingTaxonomyItem[];
+    } | null;
+    pendingTagReview: PendingTagMergeItem[] | null;
     rubricator: any;
     prompts: PromptItem[];
     maxBatchSizeInChars: number;
@@ -70,6 +89,7 @@ export interface VaultCortexSettings {
     minFileSize: number;
     useTaxonomyInAnalysis: boolean;
     analyzeSubfolders: boolean;
+    autoOrganize: boolean;
     requestsPerMinute: number;
     modelRoles: { enrichment: GeminiModel; synthesis: GeminiModel; local: string; };
     embeddingModel: EmbeddingModel;
@@ -79,12 +99,12 @@ export interface VaultCortexSettings {
     browserDefaultSortOrder: SortField;
     yamlMigrationCompleted: boolean;
     debugModeEnabled: boolean;
+    debugLogRetentionDays: number; // 0 = keep forever, >0 = delete logs older than N days
     genesisStage: GenesisStage;
     numberOfClusters: number;
     clusterNames: ClusterNameItem[];
     tokenizerMode: TokenizerMode;
-    geminiApiKey?: string; // For migration purposes, will be removed later
-    [key: string]: any;
+    tagMergeChunkSize: number;
 }
 
 export const DEFAULT_SETTINGS: VaultCortexSettings = {
@@ -94,6 +114,8 @@ export const DEFAULT_SETTINGS: VaultCortexSettings = {
     statuses: DEFAULT_STATUSES,
     projects: DEFAULT_PROJECTS,
     qualityScale: DEFAULT_QUALITY_SCALE,
+    pendingTaxonomyReview: null,
+    pendingTagReview: null,
     rubricator: { name: "Не импортирован", structure: [] },
     prompts: DEFAULT_PROMPTS,
     maxBatchSizeInChars: 180000,
@@ -101,6 +123,7 @@ export const DEFAULT_SETTINGS: VaultCortexSettings = {
     minFileSize: 50,
     useTaxonomyInAnalysis: true,
     analyzeSubfolders: true,
+    autoOrganize: false,
     requestsPerMinute: GEMINI_RATE_LIMITS['gemini-2.5-flash'],
     modelRoles: { enrichment: 'gemini-2.5-flash', synthesis: 'gemini-2.5-pro', local: 'llama3' },
     embeddingModel: 'gemini-embedding-001',
@@ -110,8 +133,10 @@ export const DEFAULT_SETTINGS: VaultCortexSettings = {
     browserDefaultSortOrder: 'path',
     yamlMigrationCompleted: false,
     debugModeEnabled: false,
+    debugLogRetentionDays: 1,
     genesisStage: 'initial',
     numberOfClusters: 15,
-    clusterNames: [], 
+    clusterNames: [],
     tokenizerMode: 'unicode',
+    tagMergeChunkSize: 2000,
 };

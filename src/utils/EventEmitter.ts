@@ -11,6 +11,7 @@
  * @description Обобщенный тип для функции-слушателя события.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+import { Logger } from './logger';
 export type Listener = (...args: any[]) => void;
 
 /**
@@ -76,7 +77,7 @@ export class VaultCortexEventEmitter {
                 try {
                     listener(...args);
                 } catch (e) {
-                    console.error(`[Vault Cortex AI] Error executing listener for event ${eventName}:`, e);
+                    Logger.error(`[Vault Cortex AI] Error executing listener for event ${eventName}:`, e);
                 }
             });
             return true;

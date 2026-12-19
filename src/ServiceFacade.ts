@@ -11,6 +11,7 @@
  * - 1.5.0 (2025-11-20): [FEATURE/UX] Added confirmation dialogs before triggering heavy re-indexing operations, warning users about potential UI freezes.
  */
 
+import { Logger } from './utils/logger';
 import { App, TFile, TFolder, Notice } from 'obsidian';
 import { VaultCortexSettings } from './settings';
 import { VaultIndexer, IndexedFile } from './indexer';
@@ -26,14 +27,14 @@ export class ServiceFacade {
     private app: App;
     private plugin: VaultCortex;
     private settings: VaultCortexSettings;
-    
+
     public indexer: VaultIndexer;
     public engine: AIEnrichmentEngine;
     public synthesizer: DuplicateSynthesizer;
     public metaAnalysisService: MetaAnalysisService;
     public patcher: FilePatcher;
     public clusteringService: ClusteringService;
-    
+
     private getFilesFromFolder: (folder: TFolder) => TFile[];
 
     constructor(plugin: VaultCortex, getFilesFromFolder: (folder: TFolder) => TFile[]) {
@@ -49,7 +50,7 @@ export class ServiceFacade {
         this.patcher = plugin.patcher;
         this.clusteringService = plugin.clusteringService;
     }
-    
+
     public async runFullReindexAndClustering(force: boolean = false) {
         const dashboard = await this.plugin.openDashboard();
         if (!dashboard) {
@@ -60,20 +61,20 @@ export class ServiceFacade {
         try {
             dashboard.clear();
             dashboard.setTitle('Полная переиндексация и кластеризация');
-            
+
             await this.indexer.reindexVault(force, dashboard);
-            
-            const files = await this.indexer.getAllIndexedFiles();
-            if (files.length === 0) {
-                dashboard.addLogMessage('В хранилище нет файлов для кластеризации.');
+
+            const filesWithEmbeddings = await this.indexer.getFilesWithEmbeddings();
+            if (filesWithEmbeddings.length === 0) {
+                dashboard.addLogMessage('В хранилище нет файлов с векторами для кластеризации.');
                 return;
             }
 
             dashboard.addLogMessage('Этап 3/4: Кластеризация Тематических Столов...');
             dashboard.updateProgress(80, 100);
-            
-            const clusterResult = await this.clusteringService.buildClusters(files, this.settings.numberOfClusters);
-            
+
+            const clusterResult = await this.clusteringService.buildClusters(filesWithEmbeddings, this.settings.numberOfClusters);
+
             if (clusterResult.clusterCentroids.length === 0) {
                 dashboard.addLogMessage('Кластеризация не была выполнена (недостаточно данных).');
                 return;
@@ -81,16 +82,15 @@ export class ServiceFacade {
 
             dashboard.addLogMessage('Этап 4/4: Именование кластеров (AI)...');
             dashboard.updateProgress(90, 100);
-            const tfidfEngine = this.indexer.getTFIDFEngine();
-            
+
             const clusterIdToFiles = new Map<number, IndexedFile[]>();
             clusterResult.filePathToClusterId.forEach((clusterId, filePath) => {
-                const file = files.find(f => f.path === filePath);
-                if (file) {
+                const fileEntry = filesWithEmbeddings.find(f => f.file.path === filePath);
+                if (fileEntry) {
                     if (!clusterIdToFiles.has(clusterId)) {
                         clusterIdToFiles.set(clusterId, []);
                     }
-                    clusterIdToFiles.get(clusterId)?.push(file);
+                    clusterIdToFiles.get(clusterId)?.push(fileEntry.file);
                 }
             });
 
@@ -99,24 +99,22 @@ export class ServiceFacade {
                 const summaries = clusterFiles
                     .map(f => f.metadata?.summary)
                     .filter((s): s is string => !!s)
-                    .slice(0, 5);
+                    .slice(0, 10);
 
                 return {
                     id: index,
                     size: clusterFiles.length,
-                    terms: this.clusteringService.getTopTermsForCentroid(centroid, tfidfEngine, 7),
                     summaries: summaries,
                 };
-            })
-            .filter(c => c.terms.length > 0);
-            
+            }).filter(c => c.summaries.length > 0);
+
             const namesFromAI = await this.clusteringService.generateClusterNames(clustersPayload, dashboard);
 
             let finalClusterNames = clustersPayload.map(c => {
                 const aiName = namesFromAI.find(n => n.id === c.id)?.name || `Тематический Стол ${c.id + 1}`;
-                return { id: c.id, name: aiName, topTerms: c.terms };
+                return { id: c.id, name: aiName, topTerms: [] };
             });
-            
+
             this.plugin.settings.clusterNames = finalClusterNames;
             await this.plugin.saveSettings();
 
@@ -129,118 +127,151 @@ export class ServiceFacade {
         } catch (error) {
             const errorMessage = `Критическая ошибка: ${(error as Error).message}`;
             dashboard.addLogMessage(errorMessage, true);
-            console.error(errorMessage, error);
+            Logger.error(errorMessage, error);
         }
     }
-    
+
+    public async runMagicOrganize() {
+        const confirmed = await UXDialogs.confirm(this.app, '✨ Волшебная кнопка (Magic Organize)', `Это запустит полный цикл наведения порядка: разведка, автоматическое создание словарей и финальная классификация всех файлов. В зависимости от размера хранилища это может занять много времени. Готовы?`, true, "Продолжить");
+        if (!confirmed) return;
+
+        const files = this.app.vault.getMarkdownFiles();
+        if (files.length === 0) { new Notice('В хранилище нет файлов для анализа.'); return; }
+
+        // Step 1: Scouting
+        new Notice('🪄 Этап 1: Изучаю новые понятия (Scouting)...', 5000);
+        this.settings.useTaxonomyInAnalysis = false;
+        await this.plugin.saveSettings();
+        await this.engine.analyzeFiles(files);
+
+        // Step 2: Unification
+        new Notice('🪄 Этап 2: Создаю идеальные словари (Unification)...', 5000);
+        await this.metaAnalysisService.unifyAllTaxonomies();
+
+        // Step 3: Classification
+        new Notice('🪄 Этап 3: Раскладываю всё по полочкам (Classification)...', 5000);
+        this.settings.useTaxonomyInAnalysis = true;
+        await this.plugin.saveSettings();
+        const { successCount } = await this.engine.analyzeFiles(files);
+
+        this.settings.genesisStage = 'classified';
+        await this.plugin.saveSettings();
+
+        // Step 4: Semantic Clustering
+        new Notice('🪄 Этап 4: Собираем Тематические Столы (Clustering)...', 5000);
+        await this.runFullReindexAndClustering(true);
+
+        new Notice(`✨ Магия совершена! Наведен порядок в ${successCount} файлах и созданы смысловые кластеры.`, 10000);
+    }
+
+
     public async runScoutingAnalysisInVault() {
         const confirmed = await UXDialogs.confirm(this.app, 'Первичная Таксономификация (Шаг 1)', `Это запустит AI-анализ для ВСЕХ необработанных файлов в хранилище. Процесс может занять много времени и использовать токены API. Продолжить?`);
         if (!confirmed) return;
 
         const files = this.app.vault.getMarkdownFiles();
         if (files.length === 0) { new Notice('В хранилище нет файлов для анализа.'); return; }
-        
+
         this.settings.useTaxonomyInAnalysis = false;
         await this.plugin.saveSettings();
 
-        try {
-            const { successCount } = await this.engine.analyzeFiles(files);
+        const { successCount } = await this.engine.analyzeFiles(files);
 
-            if (successCount > 0) {
-                this.settings.genesisStage = 'scouted';
-                new Notice(`Первичная таксономификация завершена. Обработано ${successCount} файлов.`);
-            } else {
-                new Notice('Ни один файл не был обработан. Этап Genesis не изменен.');
-            }
-        } finally {
-            this.settings.useTaxonomyInAnalysis = true;
-            await this.plugin.saveSettings();
+        if (successCount > 0) {
+            this.settings.genesisStage = 'scouted';
+            new Notice(`Первичная таксономификация завершена. Обработано ${successCount} файлов.`);
+        } else {
+            new Notice('Ни один файл не был обработан. Этап Genesis не изменен.');
         }
+
+        this.settings.useTaxonomyInAnalysis = true;
+        await this.plugin.saveSettings();
     }
-    
+
     public async runFinalClassificationInVault() {
-        const confirmed = await UXDialogs.confirm(this.app, 'Финальная Классификация (Шаг 3)', `Это запустит повторный AI-анализ ВСЕХ файлов, используя ваши унифицированные словари. Это может занять много времени. Продолжить?`, true);
+        const confirmed = await UXDialogs.confirm(this.app, 'Финальная Классификация (Шаг 3)', `Это запустит повторный AI-анализ ВСЕХ файлов, используя ваши унифицированные словари. Это может занять много времени. Продолжить?`, true, "Продолжить");
         if (!confirmed) return;
 
         const files = this.app.vault.getMarkdownFiles();
         if (files.length === 0) { new Notice('В хранилище нет файлов для классификации.'); return; }
-        
-        this.settings.useTaxonomyInAnalysis = true; 
+
+        this.settings.useTaxonomyInAnalysis = true;
         await this.plugin.saveSettings();
-        
+
         const { successCount } = await this.engine.analyzeFiles(files);
-        
+
         if (successCount > 0) {
             this.settings.genesisStage = 'classified';
             await this.plugin.saveSettings();
             new Notice(`Финальная классификация завершена. Обновлено ${successCount} файлов.`);
         } else {
-             new Notice('Ни один файл не был обновлен.');
+            new Notice('Ни один файл не был обновлен.');
         }
     }
 
     public async runAnalysisInFolder(folder?: TFolder) {
         const targetFolder = folder ?? this.app.workspace.getActiveFile()?.parent ?? this.app.vault.getRoot();
         const files = this.getFilesFromFolder(targetFolder);
-        if (files.length === 0) { 
-            new Notice(`В папке "${targetFolder.name}" нет файлов для анализа.`); 
-            return; 
+        if (files.length === 0) {
+            new Notice(`В папке "${targetFolder.name}" нет файлов для анализа.`);
+            return;
         }
         await this.engine.analyzeFiles(files);
     }
-    
-    public async runTaxonomyUnification() {
-        await this.metaAnalysisService.unifyAllTaxonomies();
+
+    public async runTaxonomyDeduplication(field: 'contentTypes' | 'statuses' | 'projects', clearDashboard: boolean = true) {
+        await this.metaAnalysisService.deduplicateTerms(field, clearDashboard);
     }
-    
+
+    public async runTaxonomyDescriptionGeneration(field: 'contentTypes' | 'statuses' | 'projects', clearDashboard: boolean = true) {
+        await this.metaAnalysisService.generateDescriptions(field, clearDashboard);
+    }
+
     public async runFileCategorization(folder?: TFolder) {
         const targetFolder = folder ?? this.app.workspace.getActiveFile()?.parent ?? this.app.vault.getRoot();
         const files = this.getFilesFromFolder(targetFolder);
         if (files.length === 0) { new Notice('В этой папке нет файлов для категоризации.'); return; }
         await this.engine.categorizeFiles(files);
     }
-    
+
     public async cleanPluginMetadata(folder?: TFolder) {
-        const targetFolder = folder ?? this.app.workspace.getActiveFile()?.parent; 
+        const targetFolder = folder ?? this.app.workspace.getActiveFile()?.parent;
         if (!targetFolder) { new Notice('Не удалось определить текущую папку.'); return; }
 
         const confirmed = await UXDialogs.confirm(
             this.app,
-            'Очистка метаданных и Переиндексация',
-            `Вы уверены, что хотите удалить все метаданные Vault Cortex AI из файлов в папке "${targetFolder.path}"? После этого будет запущена полная переиндексация хранилища.`,
-            true
+            'Очистка метаданных',
+            `Вы уверены, что хотите удалить все метаданные Vault Cortex AI из файлов в папке "${targetFolder.path}"? Индекс обновится автоматически в фоновом режиме.`
         );
 
         if (!confirmed) {
             new Notice('Операция отменена пользователем.');
             return;
         }
-        
-        const files = this.getFilesFromFolder(targetFolder); 
-        let cleanedCount = 0; 
+
+        const files = this.getFilesFromFolder(targetFolder);
+        let cleanedCount = 0;
         const fieldsToRemove = ['suggested_path', 'content_type', 'status', 'quality_score', 'sense_id', 'summary', 'processed_date', 'ai_model', 'project', 'sense_id_plain', 'cluster_id'];
-        
-        for (const file of files) { 
-            let changed = false; 
-            await this.app.fileManager.processFrontMatter(file, (fm) => { 
-                for (const field of fieldsToRemove) { 
-                    if (fm[field]) { delete fm[field]; changed = true; } 
-                } 
-            }); 
-            if (changed) cleanedCount++; 
+
+        for (const file of files) {
+            let changed = false;
+            await this.app.fileManager.processFrontMatter(file, (fm) => {
+                for (const field of fieldsToRemove) {
+                    if (fm[field]) { delete fm[field]; changed = true; }
+                }
+            });
+            if (changed) cleanedCount++;
         }
-        await this.runFullReindexAndClustering(true);
-        new Notice(`Очищено ${cleanedCount} файлов.`);
+        new Notice(`Очищено ${cleanedCount} файлов. Индекс Vault Cortex AI будет обновлен в фоне.`);
     }
 
     public async runSemanticRecalculation() {
         const confirmed = await UXDialogs.confirm(
             this.app,
             'Пересчет Sense ID',
-            `Вы уверены, что хотите пересчитать семантические отпечатки (sense_id) для ВСЕХ файлов в хранилище? Это может занять много времени и потратить токены API. Старые sense_id будут удалены.`,
-            true
+            `Вы уверены, что хотите пересчитать семантические отпечатки (sense_id) для ВСЕХ файлов в хранилище? Это может занять много времени и потратить токены API. Старые sense_id будут удалены.`
         );
-        
+
         if (!confirmed) {
             new Notice('Операция отменена.');
             return;
@@ -248,15 +279,105 @@ export class ServiceFacade {
 
         const files = this.app.vault.getMarkdownFiles();
         for (const file of files) {
-             await this.app.fileManager.processFrontMatter(file, (fm) => {
-                 delete fm.sense_id;
-                 delete fm.processed_date;
-                 delete fm.ai_model;
-             });
+            await this.app.fileManager.processFrontMatter(file, (fm) => {
+                delete fm.sense_id;
+                delete fm.processed_date;
+                delete fm.ai_model;
+            });
         }
         await this.engine.analyzeFiles(files);
     }
-    
+
+    public async generateMissingEmbeddings() {
+        const confirmed = await UXDialogs.confirm(
+            this.app,
+            'Генерация недостающих Sense_ID',
+            `Запустить генерацию эмбеддингов для файлов, у которых уже есть метаданные (summary/content_type), но нет отпечатка Sense_ID?`
+        );
+
+        if (!confirmed) return;
+
+        const files = this.app.vault.getMarkdownFiles();
+        let processedCount = 0;
+        let skippedDirectoryCount = 0;
+
+        const dashboard = await this.plugin.openDashboard();
+        if (!dashboard) {
+            new Notice('Не удалось открыть дашборд.');
+            return;
+        }
+
+        dashboard.clear();
+        dashboard.setTitle('Восстановление эмбеддингов (Sense_ID)');
+        new Notice('Начинаю генерацию Sense_ID (эмбеддингов)... Смотрите процесс в дашборде.');
+        dashboard.addLogMessage(`Начинаем сканирование ${files.length} файлов...`);
+
+        // First pass: identify files to process so we can calculate total
+        const filesToProcess = files.filter(file => {
+            if (this.settings.excludeFolders?.some((folder: string) => folder && (file.path.startsWith(folder + '/') || file.path.startsWith(folder)))) {
+                skippedDirectoryCount++;
+                return false;
+            }
+            const cache = this.app.metadataCache.getFileCache(file);
+            const fm = cache?.frontmatter;
+            return fm && fm.summary && !fm.Sense_ID && !fm.sense_id;
+        });
+
+        if (filesToProcess.length === 0) {
+            dashboard.addLogMessage(`Нет файлов, требующих восстановления эмбеддингов. Пропущено (исключения): ${skippedDirectoryCount}`);
+            new Notice('Нет файлов для обработки.');
+            return;
+        }
+
+        dashboard.addLogMessage(`Найдено ${filesToProcess.length} файлов без отпечатка Sense_ID, но с метаданными. Начинаем генерацию...`);
+        dashboard.updateStatistics({
+            totalFiles: files.length,
+            processedFiles: 0,
+            skippedFiles: files.length - filesToProcess.length,
+            pendingFiles: filesToProcess.length
+        });
+
+        for (const file of filesToProcess) {
+            try {
+                const content = await this.app.vault.cachedRead(file);
+                const embeddingVector = await this.engine.getSemanticEmbedding(content);
+                if (embeddingVector) {
+                    const plainSenseId = `sid-${this.engine.calculateHash(content)}`;
+                    await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
+                        frontmatter.Sense_ID = `[🔍 ${plainSenseId}](obsidian://vault-cortex-ai?action=similar&sense_id=${plainSenseId})`;
+                        frontmatter.sense_id_plain = plainSenseId;
+                    });
+                    processedCount++;
+                    dashboard.addLogMessage(`Сгенерирован вектор: ${file.path}`);
+
+                    dashboard.updateStatistics({
+                        totalFiles: files.length,
+                        processedFiles: processedCount,
+                        skippedFiles: files.length - filesToProcess.length,
+                        pendingFiles: filesToProcess.length - processedCount
+                    });
+                    dashboard.updateProgress(processedCount, filesToProcess.length);
+                    // Add a small delay to respect rate limits
+                    await new Promise(r => setTimeout(r, (60000 / this.settings.requestsPerMinute) || 2000));
+                }
+            } catch (e: any) {
+                dashboard.addLogMessage(`Ошибка файла ${file.path}: ${e.message}`, true);
+                Logger.error(`[VCAI] Error generating embedding for ${file.path}:`, e);
+            }
+        }
+
+        dashboard.addLogMessage(`✅ Обработка завершена. Сгенерировано ${processedCount} эмбеддингов.`);
+
+        if (processedCount > 0) {
+            dashboard.addLogMessage(`🔄 Запускаем переиндексацию баз данных и кластеризацию...`);
+            await this.runFullReindexAndClustering(true);
+        } else {
+            dashboard.addLogMessage(`⏭️ Итоговая переиндексация пропущена, так как новые данные не сгенерированы.`);
+        }
+
+        new Notice(`Завершено. Сгенерировано ${processedCount} эмбеддингов Sense_ID.`);
+    }
+
     public async cleanOldEmbeddings() {
         const confirmed = await UXDialogs.confirm(
             this.app,
@@ -264,7 +385,7 @@ export class ServiceFacade {
             `Вы уверены, что хотите удалить старое поле 'embedding' из ВСЕХ файлов в хранилище? Это действие запустит полную переиндексацию.`,
             true
         );
-        
+
         if (!confirmed) {
             new Notice('Операция отменена.');
             return;
@@ -277,23 +398,74 @@ export class ServiceFacade {
                 let changed = false;
                 await this.app.fileManager.processFrontMatter(file, (fm) => { if (fm.embedding) { delete fm.embedding; changed = true; } });
                 if (changed) cleanedCount++;
-            } catch (e) { console.warn(`[Vault Cortex AI] Пропущен файл с некорректным YAML: ${file.path}.`); }
+            } catch (e) { Logger.warn(`[Vault Cortex AI] Пропущен файл с некорректным YAML: ${file.path}.`); }
         }
         notice.hide();
         new Notice(`Очищено ${cleanedCount} файлов. Запускаю переиндексацию...`);
         await this.runFullReindexAndClustering(true);
     }
 
-    public async replaceTaxonomyTerm(field: PatchableField, oldTerm: string, newTerm: string) {
-        const confirmed = await UXDialogs.confirm(
-            this.app,
-            'Замена термина и Переиндексация',
-            `Это действие заменит термин во всех файлах, после чего будет запущена полная переиндексация хранилища. В зависимости от размера хранилища, интерфейс Obsidian может временно "зависнуть". Это нормально. Продолжить?`,
-            true
-        );
-        if (!confirmed) return;
+    public async replaceTaxonomyTerm(field: PatchableField, oldTerm: string, newTerm: string, skipConfirm: boolean = false) {
+        if (!skipConfirm) {
+            const confirmed = await UXDialogs.confirm(
+                this.app,
+                'Замена термина и Обновление Индекса',
+                `Это действие заменит термин во всех файлах, после чего индекс хранилища будет обновлен. Продолжить?`,
+                true
+            );
+            if (!confirmed) return;
+        }
 
         await this.patcher.replaceTerm(field, oldTerm, newTerm);
-        await this.runFullReindexAndClustering(true);
+        // Тихо обновляем локальный индекс без перетасовки столов (AI)
+        const dashboard = await this.plugin.openDashboard();
+        await this.indexer.reindexVault(true, dashboard || undefined);
+    }
+
+    public async batchDeleteTaxonomyTerms(field: PatchableField, termsToDelete: string[]) {
+        if (!termsToDelete || termsToDelete.length === 0) return;
+
+        const dashboard = await this.plugin.openDashboard();
+        if (dashboard) {
+            dashboard.clear();
+            dashboard.setTitle('Массовое удаление терминов');
+            dashboard.addLogMessage(`Начинаю удаление ${termsToDelete.length} терминов из категории "${field}"...`);
+            dashboard.updateProgress(0, termsToDelete.length);
+        }
+
+        const replacesMap: Record<string, string> = {};
+        for (const term of termsToDelete) {
+            replacesMap[term] = '';
+        }
+
+        const changedFilesCount = await this.patcher.batchReplaceTerms(
+            field,
+            replacesMap,
+            (processed, total) => {
+                if (dashboard) {
+                    // Prevent UI freezing by throttling rapid updates (optional, handled visually)
+                    dashboard.updateProgress(processed, total);
+                }
+            }
+        );
+
+        if (dashboard) {
+            dashboard.updateProgress(termsToDelete.length, termsToDelete.length);
+            dashboard.addLogMessage(`✅ Физическое удаление завершено. Обновляю индекс...`);
+        }
+
+        await this.indexer.reindexVault(true, dashboard || undefined);
+        new Notice(`Успешно удалено ${termsToDelete.length} терминов.`);
+    }
+
+    public async runTagMerging(config: { autoApply: boolean, passes: number, deleteSingletons: boolean }): Promise<void> {
+        return this.plugin.withErrorHandler(
+            () => this.metaAnalysisService.startTagMerging(config),
+            'Анализ тегов'
+        );
+    }
+    public async applyTagMerges(): Promise<void> {
+        await this.metaAnalysisService.applyTagMerges();
     }
 }
+```

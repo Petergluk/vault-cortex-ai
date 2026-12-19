@@ -11,14 +11,14 @@
  * - 2.0.0 (2025-11-20): [FEATURE/PERFORMANCE] Replaced synchronous `ml-kmeans` with a custom, non-blocking Async K-Means implementation.
  */
 
+import { Logger } from './utils/logger';
 import { IndexedFile } from "./indexer";
-import { TFIDFEngine } from "./TFIDF_Engine";
 import { Notice, stringifyYaml } from "obsidian";
 import { AIEnrichmentEngine } from "./engine";
 import { VaultCortexSettings, ClusterNameItem } from "./settings";
 import { ProcessingDashboardView } from "./dashboard";
 import { z } from "zod";
-import ClusteringWorker from './workers/clustering.worker';
+import ClusteringWorker from './workers/clustering.worker?worker';
 
 
 export interface ClusterResult {
@@ -28,7 +28,7 @@ export interface ClusterResult {
 
 export interface ClusterNamerPayload {
     id: number;
-    terms: string[];
+    size: number;
     summaries: string[];
 }
 
@@ -40,7 +40,7 @@ const ClusterNamerResultSchema = z.array(
 );
 
 export class ClusteringService {
-    
+
     private settings: VaultCortexSettings;
     private engine: AIEnrichmentEngine;
 
@@ -50,31 +50,41 @@ export class ClusteringService {
     }
 
     /**
-     * @description Executes K-Means clustering in a separate thread using a Web Worker to prevent UI blocking.
-     * @param {IndexedFile[]} files - The files to be clustered, which must have lexical vectors.
+     * @description Executes K-Means clustering using Semantic Embeddings via Web Worker.
+     * @param {Array<{file: IndexedFile, vector: number[]}>} filesWithVectors - Files and their semantic embeddings.
      * @param {number} numClusters - The desired number of clusters.
-     * @returns {Promise<ClusterResult>} A promise that resolves with the clustering results.
      */
-    public async buildClusters(files: IndexedFile[], numClusters: number): Promise<ClusterResult> {
+    public async buildClusters(filesWithVectors: Array<{ file: IndexedFile, vector: number[] }>, numClusters: number): Promise<ClusterResult> {
         return new Promise((resolve, reject) => {
-            const validFiles = files.filter(f => f.lexicalVector && f.lexicalVector.length > 0);
-            if (validFiles.length < numClusters) {
-                console.warn(`[Clusterer] Not enough files (${validFiles.length}) for ${numClusters} clusters.`);
+            if (filesWithVectors.length < numClusters || numClusters <= 0) {
+                Logger.warn(`[Clusterer] Not enough files (${filesWithVectors.length}) for ${numClusters} clusters.`);
                 return resolve({ filePathToClusterId: new Map(), clusterCentroids: [] });
             }
-            
-            const vectors = validFiles.map(f => f.lexicalVector as number[]);
-            const filePaths = validFiles.map(f => f.path);
-            
-            console.log(`[Clusterer] Offloading K-Means to Web Worker for ${vectors.length} files...`);
+
+            const vectors = filesWithVectors.map(f => f.vector);
+            const filePaths = filesWithVectors.map(f => f.file.path);
+
+            Logger.info(`[Clusterer] Offloading K-Means to Web Worker for ${vectors.length} files...`);
+
+            if (typeof ClusteringWorker !== 'function') {
+                Logger.info('[Clusterer] Running synchronously in Node environment mock...');
+                const kmeans = require('ml-kmeans').default || require('ml-kmeans');
+                const kmeansResult = kmeans(vectors, numClusters, { maxIterations: 100, initialization: 'kmeans++' });
+                const filePathToClusterId = new Map<string, number>();
+                kmeansResult.clusters.forEach((clusterId: number, index: number) => filePathToClusterId.set(filePaths[index], clusterId));
+                return resolve({
+                    filePathToClusterId,
+                    clusterCentroids: kmeansResult.centroids.map((c: any) => c.centroid)
+                });
+            }
 
             const worker = new ClusteringWorker();
 
-            worker.onmessage = (event: MessageEvent<{ success: boolean; payload?: { clusterMapping: [string, number][]; clusterCentroids: number[][] }; error?: string }>) => {
+            worker.onmessage = (event) => {
                 const { success, payload, error } = event.data;
-                if (success && payload) {
+                if (success) {
                     const filePathToClusterId = new Map<string, number>(payload.clusterMapping);
-                    console.log(`[Clusterer] Clustering successful. Found ${payload.clusterCentroids.length} centroids.`);
+                    Logger.info(`[Clusterer] Clustering successful. Found ${payload.clusterCentroids.length} centroids.`);
                     resolve({
                         filePathToClusterId,
                         clusterCentroids: payload.clusterCentroids,
@@ -85,7 +95,7 @@ export class ClusteringService {
                 worker.terminate();
             };
 
-            worker.onerror = (event: ErrorEvent) => {
+            worker.onerror = (event) => {
                 reject(new Error(`Clustering Worker error: ${event.message}`));
                 worker.terminate();
             };
@@ -93,35 +103,10 @@ export class ClusteringService {
             worker.postMessage({ vectors, numClusters, filePaths });
         });
     }
-    
-    /**
-     * @description Gets the top N terms for a given cluster centroid vector.
-     * @param {number[]} centroid - The centroid vector.
-     * @param {TFIDFEngine} tfidfEngine - The TF-IDF engine instance to resolve term names.
-     * @param {number} [topN=5] - The number of top terms to return.
-     * @returns {string[]} An array of the top terms.
-     */
-    public getTopTermsForCentroid(centroid: number[], tfidfEngine: TFIDFEngine, topN: number = 5): string[] {
-        const state = tfidfEngine.getState();
-        if (!state.vocabulary) return [];
 
-        const indexToWord: string[] = new Array(state.vocabulary.length);
-        for (const [word, index] of state.vocabulary) {
-            indexToWord[index] = word;
-        }
-        
-        const termScores = centroid.map((score, index) => ({
-            term: indexToWord[index] || `unknown_term_${index}`,
-            score: score
-        }));
+    // semantic centroid reverse engineering into words is not possible with pure numerical embeddings
+    // so getTopTermsForCentroid has been removed.
 
-        return termScores
-            .filter(item => item.score > 0)
-            .sort((a, b) => b.score - a.score)
-            .slice(0, topN)
-            .map(item => item.term);
-    }
-    
     /**
      * @description Calls the AI to generate human-readable names for clusters based on their top terms and file summaries.
      * @param {ClusterNamerPayload[]} clustersPayload - The payload containing data for each cluster.
@@ -130,7 +115,7 @@ export class ClusteringService {
      */
     public async generateClusterNames(clustersPayload: ClusterNamerPayload[], dashboard?: ProcessingDashboardView): Promise<ClusterNameItem[]> {
         if (clustersPayload.length === 0) return [];
-        
+
         const promptTemplate = this.settings.prompts.find(p => p.id === 'cluster_namer');
         if (!promptTemplate) {
             const errorMsg = 'Критическая ошибка: промпт "cluster_namer" не найден.';
@@ -138,36 +123,73 @@ export class ClusteringService {
             else new Notice(errorMsg);
             return [];
         }
-        
+
         const payloadYaml = stringifyYaml(clustersPayload);
         const prompt = promptTemplate.user_prompt_template.replace(/{CLUSTERS_PAYLOAD}/g, payloadYaml);
-        const modelToUse = this.settings.modelRoles.synthesis; 
+        const modelToUse = this.settings.modelRoles.synthesis;
+
+        let responseText = "";
+        let retries = 0;
+        const maxRetries = 5;
+
+        while (retries < maxRetries) {
+            try {
+                const result = await this.engine.callGeminiAPI(
+                    prompt,
+                    modelToUse,
+                    [],
+                    'cluster_naming',
+                    this.settings.synthesisGenerationConfig
+                );
+                responseText = result.responseText;
+                break;
+            } catch (error) {
+                retries++;
+                const isRateLimit = String(error).includes('429') || String(error).includes('Quota') || String(error).includes('503');
+
+                if (isRateLimit && retries < maxRetries) {
+                    const delayMs = 5000 * Math.pow(2, retries - 1); // Exponential backoff: 5s, 10s, 20s...
+                    const msg = `⚠️ Лимит квоты или сервер перегружен. Ожидание ${delayMs / 1000} сек перед сменой ключа... (Попытка ${retries}/${maxRetries})`;
+                    if (dashboard) dashboard.addLogMessage(msg, true);
+                    else Logger.warn(msg);
+                    await new Promise(res => setTimeout(res, delayMs));
+                } else if (retries >= maxRetries) {
+                    const msg = `❌ Превышено количество попыток (${maxRetries}) из-за ошибок API: ${error}`;
+                    if (dashboard) dashboard.addLogMessage(msg, true);
+                    else Logger.error(msg);
+                    return [];
+                } else {
+                    const delayMs = 2000;
+                    const msg = `⚠️ Ошибка API. Смена ключа через ${delayMs / 1000} сек... (Попытка ${retries}/${maxRetries})`;
+                    if (dashboard) dashboard.addLogMessage(msg, true);
+                    else Logger.warn(msg);
+                    await new Promise(res => setTimeout(res, delayMs));
+                }
+            }
+        }
 
         try {
-            const { responseText } = await this.engine.callGeminiAPI(
-                prompt,
-                modelToUse, 
-                [], 
-                'cluster_naming', 
-                this.settings.synthesisGenerationConfig
-            );
-            
             const jsonMatch = responseText.match(/\[[\s\S]*\]/);
-            if (!jsonMatch) throw new Error("AI returned a non-array response.");
-            
+            if (!jsonMatch) {
+                const msg = `AI вернул не-JSON ответ:\n${responseText}`;
+                if (dashboard) dashboard.addLogMessage(msg, true);
+                throw new Error("AI returned a non-array response.");
+            }
+
             const parsedResult = ClusterNamerResultSchema.safeParse(JSON.parse(jsonMatch[0]));
-            
+
             if (!parsedResult.success) {
-                console.error('[Clusterer] Zod validation failed:', parsedResult.error);
+                Logger.error('[Clusterer] Zod validation failed:', parsedResult.error);
+                if (dashboard) dashboard.addLogMessage(`Ошибка валидации структуры от AI. Сырой ответ: ${jsonMatch[0]}`, true);
                 throw new Error(`Invalid data structure from AI: ${parsedResult.error.message}`);
             }
-            
+
             return parsedResult.data.map(item => ({ id: item.id, name: item.name, topTerms: [] }));
 
         } catch (error) {
             const errorMessage = (error as Error).message;
             const msg = `Ошибка именования кластеров AI: ${errorMessage}`;
-            console.error(`[Clusterer] Full error object during AI call:`, error); // DIAGNOSTIC: Log the full error object.
+            Logger.error(`[Clusterer] Full error object during AI call:`, error); // DIAGNOSTIC: Log the full error object.
             if (dashboard) dashboard.addLogMessage(msg, true);
             else new Notice(msg);
             return [];

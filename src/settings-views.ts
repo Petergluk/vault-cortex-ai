@@ -16,65 +16,52 @@ import { VaultCortexSettingTab } from './settings-ui';
 import { PromptItem, DEFAULT_PROMPTS } from './defaults';
 import { UXDialogs } from './utils/UXDialogs';
 
-export async function renderGenesisWorkbenchView(tab: VaultCortexSettingTab, containerEl: HTMLElement) {
-    containerEl.createEl('h3', { text: 'Рабочий Стол Genesis (The Genesis Workbench)' });
-    containerEl.createEl('p', { text: 'Это пошаговый мастер для создания идеальной, унифицированной системы метаданных.' });
-    
-    const currentStage = tab.plugin.settings.genesisStage;
+export async function renderMagicOrganizeView(tab: VaultCortexSettingTab, containerEl: HTMLElement) {
+    containerEl.createEl('h3', { text: '✨ Волшебная кнопка (Magic Organize)' });
+    containerEl.createEl('p', { text: 'Нажмите одну кнопку, чтобы ИИ проанализировал хранилище, создал словари и привел всё к единому стандарту смыслов.' });
+
     const stats = await tab.plugin.indexer.getStats();
-    
+
     const statusEl = containerEl.createDiv('vait-genesis-status');
-    let statusText = '', statusClass = 'mod-error', statusDescription = '';
+    statusEl.createEl('p', { text: `📊 В базе: ${stats.total_files} файлов. Проанализировано: ${stats.with_ai_metadata}.`, cls: `vait-status-message mod-cta` });
 
-    switch (currentStage) {
-        case 'initial':
-            statusText = '🔴 Этап 0: Хаос (Хранилище не проанализировано)'; statusClass = 'mod-error';
-            statusDescription = 'Начните с Первичной Таксономификации.'; break;
-        case 'scouted':
-            statusText = `🟡 Этап I: Первичная Таксономификация завершена`; statusClass = 'mod-warning';
-            statusDescription = `Проанализировано ${stats.with_ai_metadata} из ${stats.total_files} файлов. Переходите к AI-Унификации терминов.`; break;
-        case 'unified':
-            statusText = '🟠 Этап II: Унификация завершена'; statusClass = 'mod-cta';
-            statusDescription = 'Критично: Перейдите во вкладку "Таксономия", чтобы вручную проверить и утвердить словари.'; break;
-        case 'classified':
-            statusText = '🟢 Этап III: Финальная Таксономификация завершена!'; statusClass = 'mod-success';
-            statusDescription = `Ваше хранилище полностью структурировано. Обработано ${stats.total_files} файлов.`; break;
-    }
-    statusEl.createEl('p', { text: statusText, cls: `vait-status-message ${statusClass}` });
-    statusEl.createEl('p', { text: statusDescription, cls: 'vait-status-description' });
-    
-    containerEl.createEl('h4', { text: 'Пошаговый Процесс' });
-
-    new Setting(containerEl).setName('ШАГ 1: Первичная Таксономификация').setDesc('AI анализирует хранилище и генерирует метаданные в свободном режиме.')
-        .addButton(btn => {
-            btn.setButtonText('Запустить Шаг 1').setDisabled(currentStage !== 'initial' && currentStage !== 'classified');
-            if (currentStage === 'initial' || currentStage === 'classified') btn.setCta();
-            btn.onClick(async () => { await tab.plugin.services.runScoutingAnalysisInVault(); tab.display(); });
-        });
-    
-    new Setting(containerEl).setName('ШАГ 2: AI-Унификация Терминов').setDesc('AI автоматически сгруппирует сырые термины и создаст унифицированные словари.')
-        .addButton(btn => {
-            btn.setButtonText('Запустить Шаг 2').setDisabled(currentStage !== 'scouted');
-            if (currentStage === 'scouted') btn.setCta();
-            btn.onClick(async () => { await tab.plugin.services.runTaxonomyUnification(); tab.display(); });
-        });
-    
-    if (currentStage === 'unified') {
-        new Setting(containerEl).setName('Шаг 2.5: Ручная Проверка').setDesc('Нажмите, чтобы перейти на вкладку "Таксономия" и проверить словари.')
-            .addButton(btn => btn.setButtonText('Перейти к проверке').setCta()
-                .onClick(() => { tab.activeTab = 'Таксономия'; tab.display(); }));
-    }
-
-    new Setting(containerEl).setName('ШАГ 3: Финальная Таксономификация').setDesc('AI повторно анализирует хранилище, используя утвержденные словари.')
-        .addButton(btn => btn.setButtonText('Запустить Шаг 3').setDisabled(currentStage !== 'unified').setWarning()
-            .onClick(async () => { await tab.plugin.services.runFinalClassificationInVault(); tab.display(); }));
-    
-    new Setting(containerEl).setName('Сброс Рабочего Стола Genesis').setDesc('Сбросить процесс на Этап 0 (Хаос).')
-        .addButton(btn => btn.setButtonText('Сбросить Этап').setWarning()
+    new Setting(containerEl).setName('Навести Порядок (Всё сразу)').setDesc('Запустит фоновый процесс: Разведка -> Унификация -> Финальная классификация -> Кластеризация.')
+        .addButton(btn => btn.setButtonText('✨ Сделать Красиво!').setCta()
             .onClick(async () => {
-                const confirmed = await UXDialogs.confirm(tab.app, 'Сброс процесса', 'Вы уверены?', true);
-                if(confirmed) { tab.plugin.settings.genesisStage = 'initial'; await tab.plugin.saveSettings(); tab.display(); }
+                if (tab.plugin.services.runMagicOrganize) {
+                    await tab.plugin.services.runMagicOrganize();
+                } else {
+                    new Notice('Функция Magic Organize в разработке...');
+                }
+                tab.display();
             }));
+
+    containerEl.createEl('h4', { text: '🧪 Пошаговое тестирование (Для отладки)' });
+
+    new Setting(containerEl).setName('Шаг 1: Разведка (Scouting)').setDesc('Извлекает эмбеддинги и саммари из текстов.')
+        .addButton(btn => btn.setButtonText('▶️ Выполнить').onClick(async () => {
+            await tab.plugin.services.runScoutingAnalysisInVault();
+        }));
+
+    new Setting(containerEl).setName('Шаг 1.5: Восстановить эмбеддинги (Sense_ID)').setDesc('Генерирует отпечатки Sense_ID только для файлов, где уже есть саммари, чтобы не тратить дорогие токены Flash снова.')
+        .addButton(btn => btn.setButtonText('▶️ Сгенерировать').onClick(async () => {
+            await tab.plugin.services.generateMissingEmbeddings();
+        }));
+
+    new Setting(containerEl).setName('Шаг 2: Унификация словарей').setDesc('Создает идеальную таксономию на базе сырых тегов.')
+        .addButton(btn => btn.setButtonText('▶️ Выполнить').onClick(async () => {
+            await tab.plugin.metaAnalysisService.unifyAllTaxonomies();
+        }));
+
+    new Setting(containerEl).setName('Шаг 3: Финальная классификация').setDesc('Раскладывает файлы по утвержденным словарям.')
+        .addButton(btn => btn.setButtonText('▶️ Выполнить').onClick(async () => {
+            await tab.plugin.services.runFinalClassificationInVault();
+        }));
+
+    new Setting(containerEl).setName('Шаг 4: Семантическая кластеризация').setDesc('Группирует векторы в тематические столы и дает им названия.')
+        .addButton(btn => btn.setButtonText('▶️ Выполнить').onClick(async () => {
+            await tab.plugin.services.runFullReindexAndClustering(true);
+        }));
 }
 
 export function renderPromptsView(tab: VaultCortexSettingTab, containerEl: HTMLElement) {
@@ -82,10 +69,10 @@ export function renderPromptsView(tab: VaultCortexSettingTab, containerEl: HTMLE
     tab.plugin.settings.prompts.forEach((prompt, index) => {
         new Setting(containerEl).setName(prompt.name).setDesc(`ID: ${prompt.id}`)
             .addButton(btn => btn.setButtonText('Редактировать').onClick(() => {
-                new PromptEditModal(tab.app, prompt, async (updatedPrompt) => { 
-                    tab.plugin.settings.prompts[index] = updatedPrompt; 
-                    await tab.plugin.saveSettings(); 
-                    tab.display(); 
+                new PromptEditModal(tab.app, prompt, async (updatedPrompt) => {
+                    tab.plugin.settings.prompts[index] = updatedPrompt;
+                    await tab.plugin.saveSettings();
+                    tab.display();
                 }).open();
             }));
     });
@@ -93,11 +80,11 @@ export function renderPromptsView(tab: VaultCortexSettingTab, containerEl: HTMLE
         .addButton(btn => btn.setButtonText('Сбросить промпты').setWarning()
             .onClick(async () => {
                 const confirmed = await UXDialogs.confirm(tab.app, 'Сброс промптов', 'Вы уверены?', true);
-                if (confirmed) { 
-                    tab.plugin.settings.prompts = DEFAULT_PROMPTS; 
-                    await tab.plugin.saveSettings(); 
+                if (confirmed) {
+                    tab.plugin.settings.prompts = DEFAULT_PROMPTS;
+                    await tab.plugin.saveSettings();
                     new Notice('Промпты сброшены.');
-                    tab.display(); 
+                    tab.display();
                 }
             }));
 }
@@ -109,6 +96,9 @@ class PromptEditModal extends Modal {
         contentEl.createEl('h2', { text: `Редактирование промпта: ${this.prompt.name}` });
 
         new Setting(contentEl).setName('Модель по умолчанию').addDropdown(dd => dd
+            .addOption('gemini-3.1-pro-preview', 'Gemini 3.1 Pro')
+            .addOption('gemini-3-pro-preview', 'Gemini 3 Pro')
+            .addOption('gemini-3-flash-preview', 'Gemini 3 Flash')
             .addOption('gemini-2.5-flash', 'Gemini 2.5 Flash')
             .addOption('gemini-2.5-pro', 'Gemini 2.5 Pro')
             .setValue(this.prompt.model || 'gemini-2.5-flash')
@@ -140,7 +130,7 @@ class PromptEditModal extends Modal {
 
         new Setting(contentEl).addButton(btn => btn.setButtonText('Сохранить').setCta().onClick(async () => {
             await this.onSave(this.prompt);
-            this.close();
+            (this as any).close();
         }));
     }
     onClose() { this.contentEl.empty(); }

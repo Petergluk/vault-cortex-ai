@@ -10,8 +10,8 @@
  * - 1.0.0 (2025-11-19): Initial creation. Implements key rotation, success/failure reporting, and auto-disabling of invalid keys.
  */
 
+import { Logger } from './utils/logger';
 import { VaultCortexSettings, ApiKeyEntry } from "./settings";
-import { maskApiKey } from "./utils/pathUtils";
 
 /**
  * @class KeyManager
@@ -21,7 +21,7 @@ export class KeyManager {
     constructor(
         private settings: VaultCortexSettings,
         private saveSettings: () => Promise<void>
-    ) {}
+    ) { }
 
     /**
      * @description Selects the next available API key using a least-recently-used (LRU) strategy.
@@ -31,15 +31,11 @@ export class KeyManager {
      */
     public async getNextKey(): Promise<ApiKeyEntry> {
         if (this.settings.debugModeEnabled) {
-            const safeKeys = this.settings.apiKeys.map(k => ({
-                id: k.id,
-                name: k.name,
-                enabled: k.enabled,
-                key: maskApiKey(k.key),
-                successCount: k.successCount,
-                failureCount: k.failureCount
+            const redactedKeys = this.settings.apiKeys.map(k => ({
+                ...k,
+                key: k.key ? `${k.key.substring(0, 5)}...${k.key.substring(k.key.length - 4)}` : 'undefined'
             }));
-            console.log('[KeyManager] Available keys in settings:', JSON.stringify(safeKeys, null, 2));
+            Logger.info('[KeyManager] Available keys in settings:', JSON.stringify(redactedKeys, null, 2));
         }
 
         const availableKeys = this.settings.apiKeys.filter(k => k.enabled);
@@ -50,9 +46,9 @@ export class KeyManager {
 
         // Sort by lastUsed timestamp, oldest first
         availableKeys.sort((a, b) => a.lastUsed - b.lastUsed);
-        
+
         const keyToUse = availableKeys[0];
-        
+
         // Update its lastUsed timestamp immediately to mark it as "in use"
         const keyInSettings = this.settings.apiKeys.find(k => k.id === keyToUse.id);
         if (keyInSettings) {
@@ -86,13 +82,13 @@ export class KeyManager {
         if (!key) return;
 
         key.failureCount++;
-        
+
         const errorMessage = error.message.toLowerCase();
         // Automatically disable keys that are clearly invalid (e.g., auth errors)
         if (errorMessage.includes('401') || errorMessage.includes('403') || errorMessage.includes('permission denied') || errorMessage.includes('invalid api key')) {
             key.enabled = false;
         }
-        
+
         await this.saveSettings();
     }
 }

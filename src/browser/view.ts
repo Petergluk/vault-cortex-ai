@@ -11,11 +11,12 @@
  * - 9.4.5 (2025-11-18): [FIX/CRITICAL] Updated EventEmitter import to VaultCortexEventEmitter to resolve bundler conflict.
  */
 
-import { App, ItemView, TFile, WorkspaceLeaf, Notice, MarkdownRenderer, normalizePath } from 'obsidian';
+import { Logger } from '../utils/logger';
+import { App, ItemView, TFile, WorkspaceLeaf, Notice, MarkdownRenderer } from 'obsidian';
 import { VaultIndexer, IndexedFile } from '../indexer';
 import { VaultCortexSettings } from '../settings';
 import { AIEnrichmentEngine } from '../engine';
-import { SimilarFilesModal } from '../main';
+import { SimilarFilesModal } from '../ui/SimilarFilesModal';
 import { BrowserRenderer } from './renderer';
 import { BrowserStateManager, ClusterGroup } from './state';
 import { QualityScoreEditModal } from './modals';
@@ -23,8 +24,6 @@ import { VIEW_TYPE_VISUAL_BROWSER, BrowserState } from './types';
 import VaultCortex from '../main';
 import { VaultCortexEventEmitter } from '../utils/EventEmitter';
 import { UXDialogs } from '../utils/UXDialogs';
-import { DuplicateSynthesizer } from '../synthesizer';
-import { sanitizeVaultFolderPath } from '../utils/pathUtils';
 
 export { VIEW_TYPE_VISUAL_BROWSER };
 
@@ -36,10 +35,9 @@ export class VisualNoteBrowser extends ItemView {
     private settings: VaultCortexSettings;
     private indexer: VaultIndexer;
     private engine: AIEnrichmentEngine;
-    private synthesizer: DuplicateSynthesizer;
     private events: VaultCortexEventEmitter;
-    
-    private renderer!: BrowserRenderer;
+
+    private renderer: BrowserRenderer;
     private stateManager: BrowserStateManager;
 
     private currentFolderPath: string | null = null;
@@ -49,24 +47,23 @@ export class VisualNoteBrowser extends ItemView {
     private expandedContentCache: Map<string, string> = new Map();
     private readonly EXPANDED_CONTENT_CACHE_LIMIT = 20;
 
-    constructor(leaf: WorkspaceLeaf, settings: VaultCortexSettings, indexer: VaultIndexer, engine: AIEnrichmentEngine, synthesizer: DuplicateSynthesizer, events: VaultCortexEventEmitter) {
+    constructor(leaf: WorkspaceLeaf, settings: VaultCortexSettings, indexer: VaultIndexer, engine: AIEnrichmentEngine, events: VaultCortexEventEmitter) {
         super(leaf);
         this.settings = settings;
         this.indexer = indexer;
         this.engine = engine;
-        this.synthesizer = synthesizer;
         this.events = events;
         this.stateManager = new BrowserStateManager(settings);
         this.registerIndexUpdateListener();
     }
-    
+
     private registerIndexUpdateListener() {
         this.events.on(VaultCortex.EVENT_INDEX_UPDATED, this.handleIndexUpdate);
     }
-    
+
     private handleIndexUpdate = async () => {
         // Запускаем полную перезагрузку данных и рендер для актуальности
-        await this.loadInitialData(false); 
+        await this.loadInitialData(false);
         this.renderAll();
         this.app.workspace.trigger('layout-change');
     }
@@ -85,13 +82,12 @@ export class VisualNoteBrowser extends ItemView {
         const container = this.containerEl.children[1] as HTMLElement;
         container.addClass('vcai-visual-browser');
         this.renderer = new BrowserRenderer(container);
-        this.addStyles();
         this.renderer.buildLayout();
         this.renderer.renderFilters(this.stateManager.state, { contentTypes: [], statuses: [], projects: [] }, this.handleStateChange.bind(this));
         await this.loadInitialData();
     }
-    
-    async onClose(): Promise<void> {
+
+    onClose() {
         this.events.off(VaultCortex.EVENT_INDEX_UPDATED, this.handleIndexUpdate);
     }
 
@@ -116,7 +112,7 @@ export class VisualNoteBrowser extends ItemView {
         this.stateManager.handleStateChange('status', 'all');
         this.stateManager.handleStateChange('project', 'all');
         this.stateManager.state.clusterFilterId = 'all';
-        
+
         this.specialModeFiles = similarFiles.map(item => item.file);
 
         this.stateManager.currentPage = 1;
@@ -138,17 +134,19 @@ export class VisualNoteBrowser extends ItemView {
     }
 
     async loadInitialData(showNotice: boolean = true) {
-        const loadingNotice = showNotice ? new Notice('Загрузка данных браузера...', 0) : null;
-        try {
-            const allFiles = await this.indexer.getAllIndexedFiles();
-            this.stateManager.setAllFiles(allFiles);
-            if (showNotice) {
-                this.app.workspace.trigger('layout-change');
-                this.renderAll();
-                new Notice('Данные браузера загружены.');
-            }
-        } finally {
-            loadingNotice?.hide();
+        if (showNotice) {
+            new Notice('Загрузка данных браузера...', 0);
+        }
+        const allFiles = await this.indexer.getAllIndexedFiles();
+        this.stateManager.setAllFiles(allFiles);
+        if (showNotice) {
+            this.app.workspace.trigger('layout-change'); // Force update sidebar/views to hide notice
+            this.app.workspace.getLeavesOfType(VIEW_TYPE_VISUAL_BROWSER).forEach(leaf => {
+                if (leaf.view === this) {
+                    (leaf.view as VisualNoteBrowser).renderAll();
+                }
+            });
+            new Notice('Данные браузера загружены.');
         }
     }
 
@@ -156,7 +154,7 @@ export class VisualNoteBrowser extends ItemView {
         this.stateManager.handleStateChange(key, value);
         this.specialViewModeTitle = null;
         this.specialModeFiles = undefined;
-        
+
         if (key === 'viewMode' && value !== 'clusters') {
             this.stateManager.state.clusterFilterId = 'all';
         }
@@ -164,7 +162,7 @@ export class VisualNoteBrowser extends ItemView {
         this.renderAll();
         this.app.workspace.trigger('layout-change');
     }
-    
+
     private handleClusterClick(clusterId: number) {
         this.stateManager.handleStateChange('viewMode', 'grid');
         this.stateManager.handleStateChange('clusterFilterId', clusterId);
@@ -173,7 +171,7 @@ export class VisualNoteBrowser extends ItemView {
         this.renderAll();
         this.app.workspace.trigger('layout-change');
     }
-    
+
     private handleClearClusterFilter() {
         this.stateManager.handleStateChange('viewMode', 'clusters');
         this.stateManager.handleStateChange('clusterFilterId', 'all');
@@ -186,17 +184,17 @@ export class VisualNoteBrowser extends ItemView {
         if (!this.renderer) return;
 
         const smartOptions = this.stateManager.applyFiltersAndSorting(this.currentFolderPath, this.specialModeFiles);
-        
+
         const selectedCount = this.stateManager.selectedFiles.size;
-        const displayedCount = this.stateManager.state.viewMode === 'clusters' 
-            ? this.stateManager.clusteredGroups.length 
+        const displayedCount = this.stateManager.state.viewMode === 'clusters'
+            ? this.stateManager.clusteredGroups.length
             : this.stateManager.filteredFiles.length;
-        
+
         this.renderer.renderFilters(this.stateManager.state, smartOptions, this.handleStateChange.bind(this));
-        
+
         this.renderer.renderBulkActions(
-            this.stateManager.state, 
-            selectedCount, 
+            this.stateManager.state,
+            selectedCount,
             displayedCount,
             this.handleStateChange.bind(this), {
             onRefresh: this.loadInitialData.bind(this),
@@ -217,18 +215,18 @@ export class VisualNoteBrowser extends ItemView {
         this.renderer.updateLayout(this.stateManager.state.viewMode);
         const notesPerPage = this.settings.browserNotesPerPage;
         const endIndex = this.stateManager.currentPage * notesPerPage;
-        
+
         if (this.stateManager.state.viewMode === 'clusters') {
             const groupsToDisplay = this.stateManager.clusteredGroups;
-            
+
             if (groupsToDisplay.length === 0) {
-                 this.renderer.setEmptyMessage('Кластеры не найдены. Убедитесь, что вы запустили полную переиндексацию хранилища.');
-                 return;
+                this.renderer.setEmptyMessage('Кластеры не найдены. Убедитесь, что вы запустили полную переиндексацию хранилища.');
+                return;
             }
-            
+
             groupsToDisplay.forEach(group => this.renderClusterCard(group));
-            this.renderer.renderPagination(false, () => {});
-            
+            this.renderer.renderPagination(false, () => { });
+
         } else {
             const filesToDisplay = this.stateManager.filteredFiles.slice(0, endIndex);
 
@@ -247,7 +245,7 @@ export class VisualNoteBrowser extends ItemView {
             });
         }
     }
-    
+
     private renderClusterCard(group: ClusterGroup) {
         if (!group) return;
         this.renderer.renderClusterCard(group, this.handleClusterClick.bind(this));
@@ -286,7 +284,7 @@ export class VisualNoteBrowser extends ItemView {
                 const targetFile = this.app.vault.getAbstractFileByPath(file.path);
                 if (targetFile instanceof TFile) this.app.workspace.getLeaf().openFile(targetFile);
             },
-            onExpand: async (contentEl: HTMLElement, buttonEl: HTMLButtonElement) => {
+            onExpand: async (contentEl, buttonEl) => {
                 contentEl.empty();
                 buttonEl.setText('Загрузка...');
 
@@ -331,7 +329,7 @@ export class VisualNoteBrowser extends ItemView {
 
     private async synthesizeSelected() {
         const selectedPaths = Array.from(this.stateManager.selectedFiles);
-        
+
         if (selectedPaths.length < 2) {
             new Notice('Выберите как минимум два файла для синтеза.', 3000);
             return;
@@ -344,14 +342,19 @@ export class VisualNoteBrowser extends ItemView {
                 filesToSynthesize.push(file);
             }
         }
-        
+
         if (filesToSynthesize.length < 2) {
             new Notice('Не найдено достаточно валидных файлов для синтеза.', 3000);
             return;
         }
 
-        await this.synthesizer.synthesizeSelectedNotes(filesToSynthesize);
-        
+        const plugin = (this.app as any).plugins?.plugins?.['vault-cortex-ai'];
+        if (plugin?.synthesizer) {
+            await plugin.synthesizer.synthesizeSelectedNotes(filesToSynthesize);
+        } else {
+            new Notice('Ошибка: Не удалось найти модуль синтеза.');
+        }
+
         this.stateManager.selectedFiles.clear();
         this.renderAll();
     }
@@ -362,7 +365,7 @@ export class VisualNoteBrowser extends ItemView {
             if (!(targetFile instanceof TFile)) return;
 
             await this.app.fileManager.processFrontMatter(targetFile, fm => { fm.quality_score = newScore; });
-            
+
             new Notice(`Оценка для ${targetFile.basename} обновлена.`);
         }).open();
     }
@@ -413,7 +416,7 @@ export class VisualNoteBrowser extends ItemView {
             return;
         }
         const confirmed = await UXDialogs.confirm(
-            this.app, 
+            this.app,
             'Удаление файлов',
             `Вы уверены, что хотите удалить ${this.stateManager.selectedFiles.size} файлов?`,
             true
@@ -446,31 +449,29 @@ export class VisualNoteBrowser extends ItemView {
             new Notice(`Файл не найден: ${file.path}`);
             return;
         }
-        
-        const cleanFolder = sanitizeVaultFolderPath(suggestedPath);
-        if (!cleanFolder) {
-             new Notice(`Ошибка безопасности: Недопустимый путь "${suggestedPath}"`);
-             return;
-        }
-        const safeFolder = normalizePath(cleanFolder);
 
-        const newPath = normalizePath(`${safeFolder}/${targetFile.name}`);
+        if (suggestedPath.includes('..') || suggestedPath.startsWith('/')) {
+            new Notice(`Ошибка безопасности: Недопустимый путь "${suggestedPath}"`);
+            return;
+        }
+
+        const newPath = `${suggestedPath}/${targetFile.name}`;
         try {
-            if (!await this.app.vault.adapter.exists(safeFolder)) {
-                await this.app.vault.createFolder(safeFolder);
+            if (!await this.app.vault.adapter.exists(suggestedPath)) {
+                await this.app.vault.createFolder(suggestedPath);
             }
-            
+
             await this.app.fileManager.renameFile(targetFile, newPath);
 
             const movedFile = this.app.vault.getAbstractFileByPath(newPath);
             if (movedFile instanceof TFile) {
                 await this.app.fileManager.processFrontMatter(movedFile, fm => delete fm.suggested_path);
             }
-            
+
             new Notice(`Файл перемещен в ${suggestedPath}`);
         } catch (error) {
             new Notice(`Ошибка перемещения: ${(error as Error).message}`);
-            console.error(error);
+            Logger.error(error);
         }
     }
 
@@ -484,69 +485,5 @@ export class VisualNoteBrowser extends ItemView {
         await this.app.fileManager.processFrontMatter(targetFile, fm => delete fm.suggested_path);
 
         new Notice(`Предложение для ${targetFile.basename} отклонено.`);
-    }
-
-    private addStyles() {
-        const styleId = 'vcai-browser-styles'; if (document.getElementById(styleId)) return;
-        const style = document.createElement('style'); style.id = styleId;
-        style.textContent = `
-             .vcai-visual-browser .view-header { padding-block: 0 !important; }
-             .vcai-visual-browser { display: flex; flex-direction: column; height: 100%; }
-             .vnb-filters { padding: 5px 10px; background: var(--background-secondary); border-bottom: 1px solid var(--background-modifier-border); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
-             .vnb-filters .setting-item { padding: 0; border: none; }
-             .vnb-filters .setting-item-info { display: none; }
-             .vnb-filter-group-left, .vnb-filter-group-right { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-             .vnb-view-mode-toggle .setting-item-control { display: flex; gap: 5px; }
- 
-             .vnb-note-grid, .vnb-cluster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 1rem; padding: 1rem; overflow-y: auto; flex: 1; }
-             .vnb-note-card { background-color: var(--background-secondary); border-radius: 8px; padding: 1rem; cursor: pointer; display: flex; flex-direction: column; justify-content: space-between; gap: 0.75rem; border: 1px solid var(--background-modifier-border); transition: all 0.2s ease; }
-             .vnb-note-card:hover { border-color: var(--interactive-accent); }
-             .vnb-note-card.is-selected { border-color: var(--interactive-accent); box-shadow: 0 0 0 2px var(--interactive-accent); }
-             
-             .vnb-cluster-card { background-color: var(--background-secondary-alt); border-radius: 10px; padding: 1.5rem; cursor: pointer; display: flex; flex-direction: column; justify-content: space-between; gap: 0.75rem; border: 2px solid var(--text-accent-rgb, 100, 100, 255); transition: all 0.3s ease; }
-             .vnb-cluster-card:hover { transform: translateY(-3px); box-shadow: 0 4px 10px var(--background-modifier-box-shadow); }
-             .vnb-cluster-card h3 { color: var(--text-accent); margin-top: 0; margin-bottom: 5px; font-size: 1.2em; }
-             .vnb-cluster-count { font-weight: bold; color: var(--text-normal); margin-bottom: 10px; }
-             .vnb-cluster-terms { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--background-modifier-border); }
-             .vnb-cluster-terms .vnb-tag { background-color: var(--background-modifier-success); color: white; }
-             .vnb-cluster-tag { background-color: var(--color-green); color: white !important; }
- 
-             .vnb-card-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-             .vnb-checkbox { position: static; flex-shrink: 0; margin-top: 2px; }
-             .vnb-card-header h3 { flex-grow: 1; margin: 0; font-size: 1.1em; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
- 
-             .vnb-summary { font-size: 0.9em; color: var(--text-muted); margin: 0; font-style: italic; max-height: 100px; overflow: hidden; }
-             .vnb-meta-panel { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-             .vnb-tag { background-color: var(--background-modifier-border); color: var(--text-muted); padding: 2px 8px; border-radius: 12px; font-size: 0.8em; }
-             .vnb-tag.vnb-clickable { cursor: pointer; transition: background-color 0.2s ease; }
-             .vnb-tag.vnb-clickable:hover { background-color: var(--background-modifier-hover); }
-             .vnb-quality-tag { background-color: #f5a623; color: white; }
-             .vnb-sorter-panel { margin-top: 0.75rem; padding: 0.75rem; background-color: var(--background-primary); border-radius: 6px; font-size: 0.9em; }
-             .vnb-sorter-panel strong { color: var(--text-accent); }
-             .vnb-button-group { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
-             .vnb-button-group button { flex: 1; }
- 
-             .vnb-note-feed { display: flex; flex-direction: column; gap: 0.5rem; padding: 1rem; overflow-y: auto; flex: 1; }
-             .vnb-feed-item { background-color: var(--background-secondary); border-radius: 6px; border: 1px solid var(--background-modifier-border); padding: 0.75rem; transition: all 0.2s ease; }
-             .vnb-feed-item.is-selected { border-color: var(--interactive-accent); }
-             .vnb-feed-main { display: flex; align-items: flex-start; gap: 1rem; }
-             .vnb-feed-main .vnb-checkbox { position: static; margin-top: 5px; }
-             .vnb-feed-text { flex: 1; }
-             .vnb-feed-text h3 { margin: 0; cursor: pointer; }
-             .vnb-feed-text h3:hover { color: var(--text-accent); }
-             .vnb-feed-actions { margin-left: auto; }
-             .vnb-expanded-content { display: none; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--background-modifier-border); }
-             .vnb-feed-item.is-expanded .vnb-expanded-content { display: block; }
- 
-             .vnb-bulk-actions { padding: 5px 10px; border-top: 1px solid var(--background-modifier-border); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
-             .vnb-bulk-buttons { display: flex; justify-content: space-between; align-items: center; flex-grow: 1; }
-             .vnb-bulk-group { display: flex; gap: 10px; align-items: center; }
-             .vnb-bulk-group .setting-item { padding: 0; border: none; }
-             .vnb-bulk-group .setting-item-info { display: none; }
-             .vnb-stats { font-size: 0.9em; color: var(--text-muted); }
-             .vnb-load-more { width: 100%; grid-column: 1 / -1; margin-top: 1rem; }
-             .vnb-note-feed .vnb-load-more { grid-column: auto; }
-             .vcai-quality-score-value { margin-left: 10px; font-weight: bold; min-width: 50px; text-align: center; }
-         `; document.head.appendChild(style);
     }
 }

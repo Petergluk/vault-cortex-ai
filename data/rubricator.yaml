@@ -1,7 +1,10 @@
-# vault-cortex-ai/data/rubricator.yaml
-# v1.1.0 @ 2025-11-14 22:15:00
-# Default folder structure for import into the category manager.
-# - 1.1.0 (2025-11-14): [UX] Removed the icon property from the default structure.
+// vault-cortex-ai/data/rubricator.yaml
+// v1.1.0 @ 2025-11-14 22:15:00
+/**
+ * @description Default folder structure for import into the category manager.
+ * @changelog
+ * - 1.1.0 (2025-11-14): [UX] Removed the `icon` property from the default structure as this feature is being deprecated in the UI.
+ */
 # FULL FILE EMITTED: YES
 
 name: "Мой Архив Знаний"

@@ -13,22 +13,14 @@ import { App, Modal, Setting } from 'obsidian';
  * @description Асинхронное модальное окно для подтверждения действия.
  */
 class ConfirmModal extends Modal {
-    private resolve!: (value: boolean) => void;
-    private resolved = false;
+    private resolve: (value: boolean) => void;
     private result: Promise<boolean>;
 
-    constructor(app: App, private title: string, private message: string, private isWarning: boolean = false) {
+    constructor(app: App, private title: string, private message: string, private isWarning: boolean = false, private confirmText?: string) {
         super(app);
         this.result = new Promise(resolve => {
             this.resolve = resolve;
         });
-    }
-
-    private settle(value: boolean) {
-        if (!this.resolved) {
-            this.resolved = true;
-            this.resolve(value);
-        }
     }
 
     onOpen() {
@@ -40,21 +32,24 @@ class ConfirmModal extends Modal {
             .addButton(btn => btn
                 .setButtonText("Отмена")
                 .onClick(() => {
-                    this.settle(false);
+                    this.resolve(false);
                     this.close();
                 }))
-            .addButton(btn => {
-                btn.setButtonText(this.isWarning ? "Продолжить и Удалить" : "Подтвердить").setCta();
-                if (this.isWarning) btn.setWarning();
-                btn.onClick(() => {
-                    this.settle(true);
+            .addButton(btn => btn
+                .setButtonText(this.confirmText || (this.isWarning ? "Продолжить и Удалить" : "Подтвердить"))
+                .setCta()
+                .setWarning(this.isWarning)
+                .onClick(() => {
+                    this.resolve(true);
                     this.close();
-                });
-            });
+                }));
     }
 
     onClose() {
-        this.settle(false);
+        // Убедимся, что Promise разрешен, если модальное окно закрыто пользователем (например, через Esc)
+        if (!this.result.isResolved) {
+            this.resolve(false);
+        }
         this.contentEl.empty();
     }
 
@@ -74,10 +69,11 @@ export class UXDialogs {
      * @param title Заголовок окна.
      * @param message Основное сообщение.
      * @param isWarning Если true, кнопки будут акцентированы как предупреждение.
+     * @param confirmText Опциональный текст для кнопки подтверждения.
      * @returns Promise, который разрешается в true при подтверждении, false при отмене.
      */
-    public static async confirm(app: App, title: string, message: string, isWarning: boolean = false): Promise<boolean> {
-        const modal = new ConfirmModal(app, title, message, isWarning);
+    public static async confirm(app: App, title: string, message: string, isWarning: boolean = false, confirmText?: string): Promise<boolean> {
+        const modal = new ConfirmModal(app, title, message, isWarning, confirmText);
         modal.open();
         return modal.getResult();
     }

@@ -1,23 +1,22 @@
 {
   "compilerOptions": {
+    "baseUrl": ".",
     "inlineSourceMap": true,
     "inlineSources": true,
-    "module": "ESNext",
-    "target": "ES2020",
+    "module": "CommonJS",
+    "target": "ES2018",
     "allowJs": true,
     "noImplicitAny": true,
-    "moduleResolution": "bundler",
-    "esModuleInterop": true,
-    "skipLibCheck": true,
+    "moduleResolution": "node",
+    "importHelpers": true,
     "isolatedModules": true,
     "strictNullChecks": true,
-    "types": [
-      "node"
-    ],
     "lib": [
       "DOM",
       "DOM.Iterable",
-      "ES2020"
+      "ES5",
+      "ES6",
+      "ES2018"
     ]
   },
   "include": [

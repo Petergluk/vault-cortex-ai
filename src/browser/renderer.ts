@@ -23,9 +23,9 @@ import { ClusterGroup } from './state';
  */
 export class BrowserRenderer {
     private container: HTMLElement;
-    private grid!: HTMLElement;
-    private stats!: HTMLElement;
-    private bulkActions!: HTMLElement;
+    private grid: HTMLElement;
+    private stats: HTMLElement;
+    private bulkActions: HTMLElement;
 
     constructor(container: HTMLElement) {
         this.container = container;
@@ -162,12 +162,11 @@ export class BrowserRenderer {
         leftSide.createEl('button', { text: 'Выделить все' }).onClickEvent(handlers.onSelectAll);
         leftSide.createEl('button', { text: 'Инвертировать' }).onClickEvent(handlers.onInvertSelection);
         
-        const synthesizeBtn = leftSide.createEl('button', {
+        leftSide.createEl('button', { 
             text: '🔀 Синтезировать', 
             cls: 'mod-cta',
-        });
-        synthesizeBtn.disabled = selectedCount < 2;
-        synthesizeBtn.onClickEvent(handlers.onSynthesizeSelected);
+            disabled: selectedCount < 2 
+        }).onClickEvent(handlers.onSynthesizeSelected);
 
 
         leftSide.createEl('button', { text: '✅ Принять все' }).onClickEvent(handlers.onAcceptAll);
@@ -256,9 +255,8 @@ export class BrowserRenderer {
         
         // FIX: Check state.clusterFilterId
         if (file.metadata?.cluster_id !== undefined && state.clusterFilterId === 'all') {
-            const clusterIdStr = String(file.metadata.cluster_id);
-            const clusterTag = createTag(`📚 Стол ${file.metadata.cluster_id + 1}`, 'clusterFilterId', clusterIdStr, 'vnb-cluster-tag');
-            clusterTag.onClickEvent(e => { e.stopPropagation(); handlers.onTagClick('clusterFilterId', clusterIdStr); });
+            const clusterTag = createTag(`📚 Стол ${file.metadata.cluster_id + 1}`, 'clusterFilterId', String(file.metadata.cluster_id), 'vnb-cluster-tag');
+            clusterTag.onClickEvent(e => { e.stopPropagation(); handlers.onTagClick('clusterFilterId', String(file.metadata.cluster_id)); });
         }
 
         if (file.metadata?.quality_score) {
@@ -306,7 +304,7 @@ export class BrowserRenderer {
         const actions = mainContent.createDiv('vnb-feed-actions');
         const expandButton = actions.createEl('button', { text: 'Развернуть' });
         
-        expandButton.createSpan({ text: '▼', cls: 'vnb-expand-icon' });
+        expandButton.createSpan('', (span) => { span.addClass('vnb-expand-icon'); span.setText('▼'); });
 
         const expandedContent = item.createDiv('vnb-expanded-content');
 

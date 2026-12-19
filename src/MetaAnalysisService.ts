@@ -11,6 +11,7 @@
  * - 1.0.1 (2025-11-16): [CHORE] Обновление версии.
  */
 
+import { Logger } from './utils/logger';
 import { App, Notice, TFile, stringifyYaml } from 'obsidian';
 import { VaultCortexSettings, GeminiModel } from './settings';
 import { VaultIndexer, IndexedFile, FileMetadata } from './indexer';
@@ -18,6 +19,7 @@ import { DataManager } from './DataManager';
 import { DictionaryItem } from './defaults';
 import { AIEnrichmentEngine } from './engine';
 import { ProcessingDashboardView } from './dashboard';
+import { getDeduplicationPrompts, getDescriptionPrompts, getTagMergePrompts } from './prompts/taxonomyGenesisPrompts';
 
 // Response contract from AI for a single taxonomy key (e.g., 'contentTypes')
 interface AIUnificationResult {
@@ -50,147 +52,636 @@ export class MetaAnalysisService {
         this.openDashboard = openDashboard;
         this.saveSettings = saveSettings;
     }
-    
+
     /**
-     * Executes the full Genesis Phase II (Unification) for all three core taxonomy fields.
+     * Executes Phase 2.1 (Deduplication) for all fields.
      */
-    async unifyAllTaxonomies(): Promise<void> {
-        await this.unifyAndDescribeTaxonomy('contentTypes');
-        await this.unifyAndDescribeTaxonomy('statuses');
-        await this.unifyAndDescribeTaxonomy('projects');
+    async deduplicateAllTaxonomies(): Promise<void> {
+        const dashboard = await this.openDashboard();
+        if (dashboard) {
+            dashboard.clear();
+            dashboard.setTitle('Шаг 2.1: Массовое слияние дублей');
+        }
+
+        await this.deduplicateTerms('contentTypes', false);
+        await this.deduplicateTerms('statuses', false);
+        await this.deduplicateTerms('projects', false);
+
+        if (dashboard && typeof dashboard.renderPendingReview === 'function') {
+            dashboard.renderPendingReview();
+        }
     }
 
     /**
-     * Executes the single-field Genesis Phase II: Collects raw terms, sends them to AI for unification and description,
-     * and updates the plugin's settings.
-     * @param targetField The field to process ('contentTypes', 'statuses', or 'projects').
+     * Alias for Deduplicate All, because we want users to review before generating descriptions.
      */
-    async unifyAndDescribeTaxonomy(targetField: 'contentTypes' | 'statuses' | 'projects'): Promise<void> {
+    async unifyAllTaxonomies(): Promise<void> {
+        await this.deduplicateAllTaxonomies();
+    }
+
+    /**
+     * Phase 2.1: Collects raw terms, merges obvious duplicates, and calculates the summary file counts.
+     * Does NOT generate descriptions. Puts the result into `pendingTaxonomyReview`.
+     */
+    async deduplicateTerms(targetField: 'contentTypes' | 'statuses' | 'projects', clearDashboard: boolean = true): Promise<void> {
         const dashboard = await this.openDashboard();
-        if (!dashboard) {
-            new Notice('Не удалось открыть дашборд.');
-            return;
+        if (!dashboard) { new Notice('Не удалось открыть дашборд.'); return; }
+
+        if (clearDashboard) {
+            dashboard.clear();
+            dashboard.setTitle(`Шаг 2.1: Слияние дублей: ${this.translateField(targetField)}`);
         }
 
-        dashboard.clear();
-        dashboard.setTitle(`AI-Унификация: ${this.translateField(targetField)}`);
-        
+        dashboard.addLogMessage(`\n=== Начало Шага 2.1 для [${this.translateField(targetField)}] ===`);
+
         try {
-            // 1. COLLECT RAW DATA (Term Counts)
             dashboard.addLogMessage('1. Сбор сырых терминов и статистики из хранилища...');
             const termCountsMap = await this.indexer.getTaxonomyTermCounts();
             const rawTermCounts = termCountsMap.get(targetField);
-            
+
             if (!rawTermCounts || rawTermCounts.size === 0) {
-                const msg = `Не найдено сырых терминов для поля "${this.translateField(targetField)}". Запустите AI-Разведку (Фаза I) первым.`;
+                const msg = `Не найдено сырых терминов для поля "${this.translateField(targetField)}".`;
                 dashboard.addLogMessage(msg);
                 new Notice(msg, 10000);
                 return;
             }
 
-            // Prepare payload for AI: { term: "...", count: 120, representative_text: "..." }
-            const files = await this.indexer.getAllIndexedFiles();
-            const payload: { term: string; count: number; representative_text: string; }[] = [];
-            
-            dashboard.addLogMessage(`Найдено ${rawTermCounts.size} уникальных сырых терминов. Выбираю репрезентативные тексты...`);
+            dashboard.addLogMessage(`Найдено ${rawTermCounts.size} уникальных сырых терминов. Отправляю в AI для слияния...`);
 
-            // Find one file content that uses the term to give AI context
-            rawTermCounts.forEach((count, term) => {
-                const file = files.find(f => {
-                    const metadata = f.metadata;
-                    if (!metadata) return false;
-                    const fieldKey = this.fieldToMetadataKey(targetField);
-                    return metadata[fieldKey as keyof FileMetadata] === term;
-                });
-                
-                payload.push({
-                    term,
-                    count,
-                    representative_text: file?.content?.slice(0, 500) || `(Нет контента для этого термина: ${term})`
-                });
-            });
+            const modelToUse = this.settings.modelRoles.synthesis;
+            const translatedField = this.translateField(targetField);
 
-            // 2. CALL AI FOR UNIFICATION AND DESCRIPTION
-            dashboard.addLogMessage('2. Отправка сырых терминов в AI для унификации и создания описаний (Фаза II)...');
-            const modelToUse = this.settings.modelRoles.synthesis; // Use PRO for complex reasoning
-            
-            const prompt = this.buildUnificationPrompt(targetField, payload);
-            
-            const { responseText } = await this.engine.callGeminiAPI(
-                prompt, 
-                modelToUse, 
-                [], 
-                'meta_analysis', 
-                this.settings.synthesisGenerationConfig
-            );
+            const { system_prompt, user_prompt_template } = getDeduplicationPrompts(translatedField, Array.from(rawTermCounts.keys()), targetField);
 
-            // 3. PARSE AND UPDATE SETTINGS
-            dashboard.addLogMessage('3. Обработка ответа AI и обновление словарей...');
-            const result = this.parseAIResponse(responseText);
-
-            if (!result || result.items.length === 0) {
-                throw new Error('AI вернул пустой или некорректный результат унификации.');
+            let responseText = "";
+            let retries = 0; const maxRetries = 5;
+            while (retries < maxRetries) {
+                try {
+                    const result = await this.engine.callGeminiAPI(`${system_prompt}\n\n${user_prompt_template}`, modelToUse, [], 'meta_analysis_dedup', this.settings.synthesisGenerationConfig);
+                    responseText = result.responseText;
+                    break;
+                } catch (error) {
+                    retries++;
+                    const isRateLimit = String(error).includes('429') || String(error).includes('Quota');
+                    if (isRateLimit && retries < maxRetries) {
+                        const delayMs = 5000 * Math.pow(2, retries - 1);
+                        dashboard.addLogMessage(`⚠️ Лимит квоты (429). Ожидание ${delayMs / 1000} сек... (Попытка ${retries}/${maxRetries})`);
+                        await new Promise(res => setTimeout(res, delayMs));
+                    } else if (retries >= maxRetries) {
+                        throw new Error(`Превышено количество попыток (${maxRetries}) из-за ошибок API: ${error}`);
+                    } else {
+                        const delayMs = 2000;
+                        dashboard.addLogMessage(`⚠️ Ошибка API. Ожидание ${delayMs / 1000} сек... (Попытка ${retries}/${maxRetries})`);
+                        await new Promise(res => setTimeout(res, delayMs));
+                    }
+                }
             }
 
-            // Update the target dictionary in settings
-            const newDictionary: DictionaryItem[] = result.items.map(item => ({
-                name: item.name,
-                description: item.description,
-            }));
-            
-            (this.settings as any)[targetField] = newDictionary;
-            this.settings.genesisStage = 'unified';
+            dashboard.addLogMessage('3. Обработка ответа AI...');
+            let parsedDeduplication: { field: string, items: { name: string, original_terms: string[] }[] } | null = null;
+            try {
+                const match = responseText.match(/\{[\s\S]*\}/);
+                if (match && match[0]) { parsedDeduplication = JSON.parse(match[0]); }
+            } catch (e) { Logger.error("Failed to parse deduplication JSON", e); }
+
+            if (!parsedDeduplication || !parsedDeduplication.items || parsedDeduplication.items.length === 0) {
+                throw new Error('AI вернул пустой или некорректный результат слияния.');
+            }
+
+            // Map original counts to new merged terms
+            const pendingItems: import('./settings').PendingTaxonomyItem[] = parsedDeduplication.items.map(item => {
+                let sum = 0;
+                item.original_terms.forEach(t => sum += (rawTermCounts.get(t) || 0));
+                // Add any leftovers strictly named as the new term
+                if (!item.original_terms.includes(item.name)) sum += (rawTermCounts.get(item.name) || 0);
+                return { name: item.name, count: sum };
+            }).filter(item => item.count > 0);
+
+            if (!this.settings.pendingTaxonomyReview) {
+                this.settings.pendingTaxonomyReview = { contentTypes: [], statuses: [], projects: [] };
+            }
+            this.settings.pendingTaxonomyReview[targetField] = pendingItems;
+
+            // Set stage to 'scouted' so they don't jump straight to finish, they must review
+            this.settings.genesisStage = 'scouted';
             await this.saveSettings();
 
-            dashboard.addLogMessage(`✅ Унификация завершена. Создано ${newDictionary.length} унифицированных терминов.`);
-            
-            // CRITICAL UX IMPROVEMENT
-            new Notice(`Унификация "${this.translateField(targetField)}" завершена.
-            
-            Шаг 2 (Унификация) выполнен.
-            
-            🔴 Перейдите во вкладку "Таксономия" для проверки и запуска Финальной Классификации (Шаг 3)!`, 10000);
+            dashboard.addLogMessage(`✅ Слияние завершено. Получено ${pendingItems.length} терминов. ОЖИДАЕТСЯ ВАША ПРОВЕРКА НИЖЕ.`);
+
+            if (typeof dashboard.renderPendingReview === 'function') {
+                dashboard.renderPendingReview(targetField);
+            }
+
+            new Notice(`Шаг 2.1 завершен.\nПроверьте список терминов в Дашборде ниже и запустите Шаг 2.2.`, 10000);
 
         } catch (error) {
             const errorMessage = (error as Error).message || String(error);
-            dashboard.addLogMessage(`❌ Критическая ошибка унификации: ${errorMessage}`, true);
-            new Notice(`Ошибка унификации: ${errorMessage}`, 15000);
-            console.error('Meta Analysis Error:', error);
+            dashboard.addLogMessage(`❌ Ошибка: ${errorMessage}`, true);
+            Logger.error('Meta Analysis Deduplication Error:', error);
         }
     }
 
-    private buildUnificationPrompt(targetField: 'contentTypes' | 'statuses' | 'projects', payload: any[]): string {
-        const translatedField = this.translateField(targetField);
-        const system_prompt = `Ты — AI-Библиотекарь, эксперт по таксономии. Твоя задача — проанализировать список сырых, неунифицированных терминов, сгенерированных AI (вместе с количеством файлов, где они встречаются, и примером текста) и создать на их основе ${translatedField} - единый, чистый и оптимальный словарь. Ты должен убрать дубликаты, слить похожие и дать каждому новому, унифицированному термину четкое, полезное описание (JSDoc-подобное).`;
-        
-        const user_prompt_template = `Проанализируй следующие сырые термины для категории "${translatedField}".
+    /**
+     * Phase 2.2: Generates descriptions for the USER-APPROVED pending terms using actual file context.
+     * Overwrites the final dictionary.
+     */
+    async generateDescriptions(targetField: 'contentTypes' | 'statuses' | 'projects', clearDashboard: boolean = true): Promise<void> {
+        const dashboard = await this.openDashboard();
+        if (!dashboard) { new Notice('Не удалось открыть дашборд.'); return; }
 
-Твоя задача:
-1.  **Унифицировать:** Слей все похожие термины (например, 'статья' и 'Статья') в один **новый, чистый** термин (например, 'Статья').
-2.  **Отфильтровать:** Удали термины с очень низким числом вхождений (например, count < 5), если они являются очевидными опечатками или не несут смысловой нагрузки.
-3.  **Создать Описание:** Для каждого нового, унифицированного термина напиши **новое, четкое описание**, которое отражает его суть, опираясь на предоставленные примеры текста.
-4.  **Формат Вывода:** Верни ТОЛЬКО ОДИН JSON-объект со структурой: \`{ "field": "${targetField}", "items": [{ "name": "...", "description": "..." }] }\`.
+        if (clearDashboard) {
+            dashboard.clear();
+            dashboard.setTitle(`Шаг 2.2: Создание описаний: ${this.translateField(targetField)}`);
+        }
 
-СЫРЫЕ ТЕРМИНЫ:
-${stringifyYaml(payload)}`;
+        dashboard.addLogMessage(`\n=== Начало Шага 2.2 для [${this.translateField(targetField)}] ===`);
 
-        return `${system_prompt}\n\n${user_prompt_template}`;
-    }
-
-    private parseAIResponse(responseText: string): AIUnificationResult | null {
         try {
-            // Attempt to parse the first JSON object found
-            const match = responseText.match(/\{[\s\S]*\}/);
-            if (match && match[0]) {
-                const parsed = JSON.parse(match[0]);
-                if (parsed.field && parsed.items && Array.isArray(parsed.items)) {
-                    return parsed as AIUnificationResult;
+            const pendingReview = this.settings.pendingTaxonomyReview?.[targetField];
+            if (!pendingReview || pendingReview.length === 0) {
+                const msg = `Сначала обработайте сырые термины (Шаг 2.1) и проверьте их в таблице.`;
+                dashboard.addLogMessage(msg); new Notice(msg); return;
+            }
+
+            // 1. Identify which terms are ACTUALLY NEW and need descriptions
+            const existingDictionary = this.settings[targetField] || [];
+            const existingNames = new Set(existingDictionary.map(item => item.name.toLowerCase()));
+
+            const termsNeedingDescription = pendingReview.filter(item => !existingNames.has(item.name.toLowerCase()));
+
+            if (termsNeedingDescription.length === 0) {
+                // All approved terms already exist! No need to call AI for descriptions.
+                this.settings.pendingTaxonomyReview[targetField] = [];
+                this.settings.genesisStage = 'unified';
+                await this.saveSettings();
+                dashboard.addLogMessage(`✅ Все утвержденные термины уже есть в словаре. Генерация не требуется.`);
+                new Notice(`Шаг 2.2 (${this.translateField(targetField)}) завершен (Без изменений).`, 5000);
+                if (clearDashboard && typeof dashboard.renderPendingReview === 'function') {
+                    dashboard.renderPendingReview();
+                }
+                return;
+            }
+
+            dashboard.addLogMessage(`1. Подготовка ${termsNeedingDescription.length} новых терминов к описанию...`);
+
+            // Grab some random text chunks from the vault (WITHOUT YAML) to give AI a sense of what the vault is about
+            const files = await this.indexer.getAllIndexedFiles();
+            const texts = files.map(f => this.indexer.stripYamlFrontmatter(f.content || '')).filter(c => c && c.length > 50);
+            const randomContextCount = Math.min(10, texts.length);
+            const shuffled = texts.sort(() => 0.5 - Math.random());
+            const vaultContext = shuffled.slice(0, randomContextCount).join("\n\n---\n\n");
+
+            if (!vaultContext) {
+                dashboard.addLogMessage(`⚠️ Внимание: не найдено текстового контента для контекста. AI будет работать только по названиям.`);
+            }
+
+            dashboard.addLogMessage('2. Отправка терминов в AI для генерации описаний...');
+            const modelToUse = this.settings.modelRoles.synthesis;
+            const translatedField = this.translateField(targetField);
+
+            const { system_prompt, user_prompt_template } = getDescriptionPrompts(translatedField, termsNeedingDescription.map(t => t.name), vaultContext, targetField);
+
+            let responseText = "";
+            let retries = 0; const maxRetries = 5;
+            while (retries < maxRetries) {
+                try {
+                    const result = await this.engine.callGeminiAPI(`${system_prompt}\n\n${user_prompt_template}`, modelToUse, [], 'meta_analysis_desc', this.settings.synthesisGenerationConfig);
+                    responseText = result.responseText;
+                    break;
+                } catch (error) {
+                    retries++;
+                    const isRateLimit = String(error).includes('429') || String(error).includes('Quota');
+                    if (isRateLimit && retries < maxRetries) {
+                        const delayMs = 5000 * Math.pow(2, retries - 1);
+                        dashboard.addLogMessage(`⚠️ Лимит квоты (429). Ожидание ${delayMs / 1000} сек... (Попытка ${retries}/${maxRetries})`);
+                        await new Promise(res => setTimeout(res, delayMs));
+                    } else if (retries >= maxRetries) {
+                        throw new Error(`Превышено количество попыток (${maxRetries}) из-за ошибок API: ${error}`);
+                    } else {
+                        const delayMs = 2000;
+                        dashboard.addLogMessage(`⚠️ Ошибка API. Ожидание ${delayMs / 1000} сек... (Попытка ${retries}/${maxRetries})`);
+                        await new Promise(res => setTimeout(res, delayMs));
+                    }
                 }
             }
-        } catch (e) {
-            console.error("Failed to parse AI unification response.", e);
+
+            dashboard.addLogMessage('3. Сохранение итогового словаря...');
+            let parsedResult: { field: string, items: { name: string, description: string }[] } | null = null;
+            try {
+                const match = responseText.match(/\{[\s\S]*\}/);
+                if (match && match[0]) { parsedResult = JSON.parse(match[0]); }
+            } catch (e) { Logger.error("Failed to parse Descriptions JSON", e); }
+
+            if (!parsedResult || !parsedResult.items || parsedResult.items.length === 0) {
+                throw new Error('AI вернул пустой или некорректный ответ с описаниями.');
+            }
+
+            // Merge with existing settings dictionary
+            const newDictionaryItems: import('./defaults').DictionaryItem[] = parsedResult.items.map(item => ({
+                name: item.name,
+                description: item.description,
+            }));
+
+            // Push only the newly described terms. Overwrite if name matches exactly just in case, otherwise push.
+            newDictionaryItems.forEach(newItem => {
+                const existingIndex = existingDictionary.findIndex(ex => ex.name.toLowerCase() === newItem.name.toLowerCase());
+                if (existingIndex >= 0) {
+                    existingDictionary[existingIndex].description = newItem.description;
+                } else {
+                    existingDictionary.push(newItem);
+                }
+            });
+
+            this.settings[targetField] = existingDictionary;
+
+            // Clear the review list since we approved it and generated descriptions
+            this.settings.pendingTaxonomyReview![targetField] = [];
+
+            // Now unlock Step 3
+            this.settings.genesisStage = 'unified';
+            await this.saveSettings();
+
+            dashboard.addLogMessage(`✅ Унификация завершена. Записано ${newDictionaryItems.length} терминов с описаниями.`);
+            new Notice(`Шаг 2.2 завершен!\nПерейдите к "Финальной Классификации" (Шаг 3).`, 10000);
+
+        } catch (error) {
+            const errorMessage = (error as Error).message || String(error);
+            dashboard.addLogMessage(`❌ Ошибка генерации описаний: ${errorMessage}`, true);
+            Logger.error('Meta Analysis Desc Error:', error);
         }
-        return null;
+    }
+
+    // We removed buildUnificationPrompt and parseAIResponse because they are now inline in the two phases
+
+    /**
+     * Phase 2.3 (Part 1): Gathers all unique tags, sends them to AI in chunks,
+     * and suggests merges (synonyms/duplicates).
+     * @param autoApply If true, merges will be automatically applied to the vault without manual review.
+     */
+    async startTagMerging(autoApply: boolean = false): Promise<void> {
+        const dashboard = await this.openDashboard();
+        if (!dashboard) { new Notice('Не удалось открыть дашборд.'); return; }
+
+        dashboard.clear();
+        dashboard.setTitle(`Шаг 2.3: Склейка тегов`);
+        dashboard.addLogMessage(`\n=== Начало Шага 2.3: Поиск дубликатов в тегах ===`);
+
+        try {
+            dashboard.addLogMessage('1. Сбор всех уникальных тегов из индекса...');
+            const files = await this.indexer.getAllIndexedFiles();
+
+            // --- Фаза 0: Сбор тегов С СОХРАНЕНИЕМ оригинального регистра ---
+            // Ключ: оригинальный тег как в файле, Значение: количество файлов
+            const rawTagCounts = new Map<string, number>();
+            files.forEach(f => {
+                f.metadata?.tags?.forEach(t => {
+                    const tag = t.trim();
+                    if (tag) {
+                        rawTagCounts.set(tag, (rawTagCounts.get(tag) || 0) + 1);
+                    }
+                });
+            });
+
+            // --- Фаза 1: МЕХАНИЧЕСКАЯ нормализация (приведение к нижнему регистру и склейка дублей) ---
+            // Группируем: lowercase_key → [{ original: "Азовское_море", count: 5 }, { original: "азовское_море", count: 12 }]
+            const caseGroups = new Map<string, { original: string; count: number }[]>();
+            for (const [tag, count] of rawTagCounts) {
+                const lowerKey = tag.toLowerCase();
+                if (!caseGroups.has(lowerKey)) {
+                    caseGroups.set(lowerKey, []);
+                }
+                caseGroups.get(lowerKey)!.push({ original: tag, count });
+            }
+
+            const mechanicalMerges: import('./settings').PendingTagMergeItem[] = [];
+            const uniqueTagsForAI: string[] = []; // Только уникальные теги в нижнем регистре
+
+            for (const [lowerKey, variants] of caseGroups) {
+                const needsMerge = variants.length > 1 || variants[0].original !== lowerKey;
+                if (needsMerge) {
+                    const allVariants = variants.map(v => v.original);
+                    if (!allVariants.includes(lowerKey)) allVariants.push(lowerKey); // Для корректного поиска
+                    mechanicalMerges.push({ targetTag: lowerKey, sourceTags: allVariants });
+                }
+                uniqueTagsForAI.push(lowerKey);
+            }
+
+            dashboard.addLogMessage(`Найдено ${rawTagCounts.size} тегов (до нормализации).`);
+
+            if (mechanicalMerges.length > 0) {
+                dashboard.addLogMessage(`\n=== Фаза 1/2: Механическая нормализация регистра ===`);
+                dashboard.addLogMessage(`🔧 Автоматически приводим ${mechanicalMerges.length} групп тегов к нижнему регистру...`);
+                try {
+                    await this.applyTagMerges(mechanicalMerges);
+                    dashboard.addLogMessage(`✅ Фаза 1 завершена.`);
+                } catch (mechError) {
+                    dashboard.addLogMessage(`⚠️ Ошибка при мех. склейке (продолжаем AI-анализ): ${mechError}`);
+                }
+            } else {
+                dashboard.addLogMessage(`✅ Все теги уже в нижнем регистре, механическая нормализация не нужна.`);
+            }
+
+            dashboard.addLogMessage(`\n=== Фаза 2/2: AI-анализ синонимов ===`);
+
+            // Пауза, чтобы индексатор успел обновить метаданные
+            await new Promise(r => setTimeout(r, 2000));
+
+            dashboard.addLogMessage(`Осталось ${uniqueTagsForAI.length} уникальных тегов для AI-анализа синонимов.`);
+
+            // Сортировка по алфавиту ОБЯЗАТЕЛЬНА, чтобы опечатки и однокоренные слова
+            // гарантированно попадали в один и тот же чанк (пачку) для AI.
+            const allTags = uniqueTagsForAI.sort((a, b) => a.localeCompare(b));
+
+            if (allTags.length === 0) {
+                dashboard.addLogMessage('⚠️ Теги не найдены в хранилище.');
+                return;
+            }
+
+            dashboard.addLogMessage(`Анализ синонимов... (Используется AI)`);
+
+            const modelToUse = this.settings.modelRoles.synthesis;
+            const CHUNK_SIZE = this.settings.tagMergeChunkSize || 500;
+            const merges: import('./settings').PendingTagMergeItem[] = [];
+
+            dashboard.updateProgress(0, allTags.length);
+            if (dashboard.setProcessing) dashboard.setProcessing(true);
+
+            for (let i = 0; i < allTags.length; i += CHUNK_SIZE) {
+                const chunk = allTags.slice(i, i + CHUNK_SIZE);
+                dashboard.addLogMessage(`Обработка пачки тегов ${i + 1} - ${Math.min(i + CHUNK_SIZE, allTags.length)}...`);
+
+                const promptDef = this.settings.prompts.find(p => p.id === 'meta_tag_merge');
+                const systemPrompt = promptDef ? promptDef.system_prompt : 'Ты — эксперт по таксономии и организации баз знаний. Твоя задача — сгруппировать список тегов. Верни ТОЛЬКО валидный JSON-массив.';
+                const userPromptTemplate = promptDef ? promptDef.user_prompt_template : 'Сгруппируй следующие теги:\n{TAGS_CHUNK}';
+                const userPrompt = userPromptTemplate.replace('{TAGS_CHUNK}', chunk.join('\n'));
+
+                let retries = 0; const maxRetries = 3;
+                while (retries < maxRetries) {
+                    try {
+                        // Используем synthesisGenerationConfig БЕЗ жесткого переопределения температуры (0.2)
+                        const result = await this.engine.callGeminiAPI(systemPrompt + '\n\n' + userPrompt, modelToUse, [], 'meta_tag_merge', this.settings.synthesisGenerationConfig);
+
+                        const match = result.responseText.match(/\[[\s\S]*\]/);
+                        if (match && match[0]) {
+                            const parsed: import('./settings').PendingTagMergeItem[] = JSON.parse(match[0]);
+                            merges.push(...parsed.filter(p => p.sourceTags && p.sourceTags.length > 1));
+                            break; // Успешно распарсили, выходим из цикла retry
+                        } else {
+                            throw new Error("AI вернул ответ без JSON массива. Возможно слишком много тегов.");
+                        }
+                    } catch (error) {
+                        retries++;
+                        const isRateLimit = String(error).includes('429');
+                        if (isRateLimit && retries < maxRetries) {
+                            dashboard.addLogMessage(`⚠️ Лимит квоты, ждем 5 сек...`);
+                            await new Promise(r => setTimeout(r, 5000));
+                        } else if (retries >= maxRetries) {
+                            dashboard.addLogMessage(`❌ Ошибка AI при обработке пачки: ${error}`);
+                        } else {
+                            await new Promise(r => setTimeout(r, 2000));
+                        }
+                    }
+                }
+                dashboard.updateProgress(Math.min(i + CHUNK_SIZE, allTags.length), allTags.length);
+            }
+
+            // Cleanup overlaps
+            // Since AI processes in chunks, "tagA" might be grouped with "tagB" in chunk 1, 
+            // and "tagB" with "tagC" in chunk 2. We need to merge intersecting groups.
+            const allMerges = [...merges];
+            let consolidated: { targetTag: string, sourceTags: Set<string> }[] = [];
+
+            for (const m of allMerges) {
+                const incomingSet = new Set(m.sourceTags);
+                incomingSet.add(m.targetTag);
+
+                // Find all existing groups that intersect with this new group
+                const intersectingIndexes: number[] = [];
+                for (let j = 0; j < consolidated.length; j++) {
+                    const existingGroup = consolidated[j];
+                    let intersects = false;
+                    for (const tag of incomingSet) {
+                        if (existingGroup.sourceTags.has(tag)) {
+                            intersects = true;
+                            break;
+                        }
+                    }
+                    if (intersects) {
+                        intersectingIndexes.push(j);
+                    }
+                }
+
+                if (intersectingIndexes.length === 0) {
+                    // No intersection, add as new group
+                    consolidated.push({
+                        targetTag: m.targetTag,
+                        sourceTags: incomingSet
+                    });
+                } else {
+                    // Merge all intersecting groups with the new group
+                    const mergedSet = new Set(incomingSet);
+                    let bestTarget = m.targetTag;
+
+                    // Sort descending to remove from end without affecting earlier indexes
+                    intersectingIndexes.sort((a, b) => b - a);
+
+                    for (const idx of intersectingIndexes) {
+                        const existing = consolidated.splice(idx, 1)[0];
+                        existing.sourceTags.forEach(t => mergedSet.add(t));
+
+                        // Heuristic: pick the shortest / most 'root' looking target tag
+                        // Alternatively, just keep the existing one if it's shorter
+                        if (existing.targetTag.length < bestTarget.length && existing.targetTag.length > 2) {
+                            bestTarget = existing.targetTag;
+                        }
+                    }
+
+                    consolidated.push({
+                        targetTag: bestTarget,
+                        sourceTags: mergedSet
+                    });
+                }
+            }
+
+            this.settings.pendingTagReview = consolidated.map(g => ({
+                targetTag: g.targetTag,
+                sourceTags: Array.from(g.sourceTags)
+            }));
+
+            await this.saveSettings();
+
+            if (autoApply) {
+                dashboard.addLogMessage(`\\n🚀 Режим "Автопилот": автоматически применяем найденные ${this.settings.pendingTagReview.length} групп слияния...`);
+                await this.applyTagMerges(this.settings.pendingTagReview);
+
+                // Очищаем очередь, так как все применено
+                this.settings.pendingTagReview = [];
+                await this.saveSettings();
+
+                dashboard.addLogMessage(`✅ Автоматическое слияние успешно завершено!`);
+                new Notice(`Автопилот: Склеено ${allMerges.length} синонимов. Обновление завершено.`, 10000);
+            } else {
+                dashboard.addLogMessage(`✅ Анализ завершен! Найдено ${this.settings.pendingTagReview.length} групп для слияния (${mechanicalMerges.length} мех. + ${merges.length} AI).`);
+                if (typeof dashboard.renderTagPendingReview === 'function') {
+                    dashboard.renderTagPendingReview();
+                }
+                new Notice(`Анализ тегов завершен. Проверьте результаты в Дашборде.`, 10000);
+            }
+
+        } catch (error) {
+            dashboard.addLogMessage(`❌ Ошибка склейки тегов: ${error}`, true);
+        } finally {
+            if (typeof dashboard.setProcessing === 'function') {
+                dashboard.setProcessing(false);
+            }
+        }
+    }
+
+    /**
+     * Phase 2.3 (Part 2): Applies tag merges to physical markdown files.
+     * Can optionally accept an array of merges to apply directly (used for background auto-merges),
+     * otherwise defaults to applying the user-approved pendingTagReview queue.
+     */
+    async applyTagMerges(optionalMerges?: import('./settings').PendingTagMergeItem[]): Promise<void> {
+        const dashboard = await this.openDashboard();
+        if (!dashboard) { new Notice('Не удалось открыть дашборд.'); return; }
+
+        const isBackgroundAutoMerge = Array.isArray(optionalMerges);
+        const pending = isBackgroundAutoMerge ? optionalMerges : this.settings.pendingTagReview;
+
+        if (!pending || pending.length === 0) {
+            dashboard.addLogMessage(isBackgroundAutoMerge ? 'Нет тегов для авто-нормализации.' : 'Нет тегов для слияния.');
+            return;
+        }
+
+        // Если это авто-обновление в фоне, не очищаем дашборд, только добавляем логи
+        if (!isBackgroundAutoMerge) {
+            dashboard.clear();
+            dashboard.setTitle(`Обновление файлов (Склейка тегов)`);
+        } else {
+            dashboard.addLogMessage(`\n--- Фоновая нормализация тегов ---`);
+        }
+
+        dashboard.addLogMessage(`Применяю склейку ${pending.length} групп тегов к файлам...`);
+
+        // Build a flat map of oldTag -> newTag
+        // ВАЖНО: ключ хранится В ОРИГИНАЛЬНОМ РЕГИСТРЕ (например "Азовское_море"),
+        // а значение — целевой тег (например "азовское_море").
+        // Это критично для case-only слияний, иначе ключ == значение и swapMap остаётся пустым.
+        const swapMap = new Map<string, string>();
+        pending.forEach(group => {
+            const cleanTarget = group.targetTag.replace(/^#/, '').trim().replace(/\s+/g, '_');
+            group.sourceTags.forEach(src => {
+                const cleanSrc = src.replace(/^#/, '').trim();
+                // Сравниваем ТОЧЬ-В-ТОЧЬ (с учётом регистра):
+                // "Азовское_море" !== "азовское_море" → true → попадает в swapMap
+                if (cleanSrc && cleanSrc !== cleanTarget) {
+                    swapMap.set(cleanSrc, cleanTarget);
+                }
+            });
+        });
+
+        dashboard.addLogMessage(`  swapMap содержит ${swapMap.size} замен.`);
+
+        const files = this.app.vault.getMarkdownFiles();
+        let modifiedCount = 0;
+
+        dashboard.updateProgress(0, files.length);
+
+        // Построим дополнительный lookup: lowercase → target, для быстрого поиска в frontmatter
+        const swapMapLower = new Map<string, string>();
+        for (const [src, target] of swapMap) {
+            swapMapLower.set(src.toLowerCase(), target);
+        }
+
+        for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            let changed = false;
+            let finalTagsArray: string[] | null = null;
+
+            await this.app.fileManager.processFrontMatter(file, (fm: any) => {
+                if (fm.tags) {
+                    let tagsArray: string[] = [];
+                    if (typeof fm.tags === 'string') tagsArray = fm.tags.split(',').map((t: string) => t.trim());
+                    else if (Array.isArray(fm.tags)) tagsArray = fm.tags;
+
+                    const newTags = new Set<string>();
+                    tagsArray.forEach(t => {
+                        const cleanT = t.replace(/^#/, '').trim();
+                        // 1. Прямой поиск по оригинальному регистру (для case-only)
+                        if (cleanT && swapMap.has(cleanT)) {
+                            newTags.add(swapMap.get(cleanT)!);
+                        }
+                        // 2. Поиск по lowercase (для AI-слияний, где src мог быть в другом регистре)
+                        else if (cleanT && swapMapLower.has(cleanT.toLowerCase())) {
+                            newTags.add(swapMapLower.get(cleanT.toLowerCase())!);
+                        }
+                        else if (cleanT) {
+                            newTags.add(cleanT.replace(/\s+/g, '_'));
+                        }
+                    });
+
+                    const newTagsArray = Array.from(newTags);
+
+                    // Строгое сравнение с учетом регистра:
+                    // Если длины разные ИЛИ хотя бы один элемент не совпадает точь-в-точь (с учетом регистра)
+                    let arraysDiffer = tagsArray.length !== newTagsArray.length;
+                    if (!arraysDiffer) {
+                        for (let j = 0; j < tagsArray.length; j++) {
+                            if (tagsArray[j] !== newTagsArray[j]) {
+                                arraysDiffer = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (arraysDiffer) {
+                        fm.tags = newTagsArray;
+                        finalTagsArray = newTagsArray;
+                        changed = true;
+                    }
+                }
+            });
+
+            // 2. Обработка тегов в самом тексте заметки (в "теле" файла)
+            let content = await this.app.vault.read(file);
+            let originalContent = content;
+
+            for (const [oldTag, newTag] of swapMap.entries()) {
+                // Экранируем спецсимволы, чтобы RegExp не сломался
+                const escapedOldTag = oldTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                // Regex: Находим `#oldTag` (case-sensitive для точного совпадения),
+                // который не продолжается другими символами тега.
+                // Флаг 'u' и \p{L} / \p{N} обязательны для корректной поддержки кириллицы.
+                const regex = new RegExp(`(^|\\s)#(${escapedOldTag})(?=[^\\p{L}\\p{N}_\\/-]|$)`, 'gu');
+                content = content.replace(regex, `$1#${newTag}`);
+            }
+
+            if (content !== originalContent) {
+                await this.app.vault.modify(file, content);
+                changed = true;
+            }
+
+            if (changed) {
+                modifiedCount++;
+                try {
+                    await this.indexer.updateFileIndexAfterAI(file, null, finalTagsArray ? { tags: finalTagsArray } : {});
+                } catch (e) {
+                    Logger.error(`Ошибка обновления индекса после склейки тегов для ${file.path}`, e);
+                }
+            }
+            if (i % 20 === 0) dashboard.updateProgress(i, files.length);
+        }
+
+        dashboard.updateProgress(files.length, files.length);
+        dashboard.addLogMessage(`✅ Физическое обновление файлов завершено. Изменено файлов: ${modifiedCount}.`);
+
+        if (!isBackgroundAutoMerge) {
+            // Очищаем очередь на проверку только если это была ручная активация юзером
+            this.settings.pendingTagReview = [];
+            await this.saveSettings();
+            new Notice(`Теги слиты. Обновлено ${modifiedCount} файлов.`);
+        }
     }
 
     private translateField(field: 'contentTypes' | 'statuses' | 'projects'): string {
@@ -201,7 +692,7 @@ ${stringifyYaml(payload)}`;
             default: return '';
         }
     }
-    
+
     private fieldToMetadataKey(field: 'contentTypes' | 'statuses' | 'projects'): keyof FileMetadata {
         switch (field) {
             case 'contentTypes': return 'content_type';
