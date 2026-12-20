@@ -155,40 +155,24 @@ export class DuplicateSynthesizer {
             dashboard.updateProgress(2, 3);
             const modelToUse = this.settings.modelRoles.synthesis;
 
-            let responseText = "";
-            let retries = 0;
-            const maxRetries = 5;
-
-            while (retries < maxRetries) {
-                try {
-                    const result = await this.engine.callGeminiAPI(
-                        fullPrompt,
-                        modelToUse,
-                        files.map(f => f.path),
-                        'note_synthesizer',
-                        this.settings.synthesisGenerationConfig
-                    );
-                    responseText = result.responseText;
-                    break;
-                } catch (error) {
-                    retries++;
-                    const isRateLimit = String(error).includes('429') || String(error).includes('Quota') || String(error).includes('503');
-
-                    if (isRateLimit && retries < maxRetries) {
-                        const delayMs = 5000 * Math.pow(2, retries - 1); // Exponential backoff
-                        const msg = `⚠️ Лимит квоты или сервер перегружен. Ожидание ${delayMs / 1000} сек перед сменой ключа... (Попытка ${retries}/${maxRetries})`;
+            const { responseText } = await this.engine.callGeminiAPI(
+                fullPrompt,
+                modelToUse,
+                files.map(f => f.path),
+                'note_synthesizer',
+                this.settings.synthesisGenerationConfig,
+                60000,
+                {
+                    maxRetries: 5,
+                    baseDelayMs: 5000,
+                    onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
+                        const msg = isKeyError
+                            ? `⚠️ Лимит квоты. Смена ключа... (Попытка ${attempt}/${maxRetries})`
+                            : `⚠️ Ошибка API. Повтор через ${(delayMs / 1000).toFixed(1)} сек... (Попытка ${attempt}/${maxRetries})`;
                         dashboard.addLogMessage(msg, true);
-                        await new Promise(res => setTimeout(res, delayMs));
-                    } else if (retries >= maxRetries) {
-                        throw new Error(`Превышено количество попыток (${maxRetries}) из-за ошибок API: ${error}`);
-                    } else {
-                        const delayMs = 2000;
-                        const msg = `⚠️ Ошибка API. Смена ключа через ${delayMs / 1000} сек... (Попытка ${retries}/${maxRetries})`;
-                        dashboard.addLogMessage(msg, true);
-                        await new Promise(res => setTimeout(res, delayMs));
                     }
                 }
-            }
+            );
 
             if (!responseText || responseText.trim().length < 50) {
                 throw new Error('AI вернул слишком короткий или пустой ответ. Попробуйте с другими файлами.');

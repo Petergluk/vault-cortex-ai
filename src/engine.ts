@@ -15,7 +15,7 @@ import { Logger } from './utils/logger';
 import { calculateHash, sleep } from './utils/helpers';
 import { App, TFile, Notice, stringifyYaml, FrontMatterCache } from 'obsidian';
 import { GenerateContentResponse, GenerationConfig } from '@google/genai';
-import { GeminiClient } from './api/GeminiClient';
+import { GeminiClient, GeminiRetryOptions } from './api/GeminiClient';
 import { VaultIndexer, FileMetadata } from './indexer';
 import { VaultCortexSettings, GeminiModel, ApiKeyEntry } from './settings';
 import { DataManager } from './DataManager';
@@ -136,63 +136,48 @@ export class AIEnrichmentEngine {
     }
 
     private async _processBatchWithRetries(batch: FileWithContent[], strategy: AIProcessingStrategy, model: GeminiModel, config: GenerationConfig, dashboard: ProcessingDashboardView): Promise<AIProcessingResult[]> {
-        let attempts = 0;
-        const maxAttempts = this.settings.apiKeys.filter(k => k.enabled).length * 2 + 1; // Allow retries for each key + a final one
-        const baseDelayMs = 2000;
+        const maxAttempts = this.settings.apiKeys.filter(k => k.enabled).length * 2 + 1;
+        const payload = strategy.buildPayload(batch);
+        const prompt = strategy.buildPrompt(payload);
+        const batchFilePaths = batch.map(item => item.file.path);
 
-        while (attempts < maxAttempts) {
-            attempts++;
-            let apiKeyEntry: ApiKeyEntry | null = null;
-            try {
-                dashboard.addLogMessage(`Попытка ${attempts}/${maxAttempts}...`);
-
-                const payload = strategy.buildPayload(batch);
-                const prompt = strategy.buildPrompt(payload);
-                const batchFilePaths = batch.map(item => item.file.path);
-
-                const { responseText, logFilePath } = await this.callGeminiAPI(prompt, model, batchFilePaths, strategy.promptTemplate.id, config);
-                if (logFilePath) {
-                    const vaultName = (this.app.vault as any).getName?.() || '';
-                    const logUrl = vaultName
-                        ? `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(logFilePath)}`
-                        : `obsidian://open?file=${encodeURIComponent(logFilePath)}`;
-                    dashboard.addLogMessage(`API запрос успешен. [Смотреть лог](${logUrl})`);
-                }
-
-                return this.parseBatchResponse(responseText);
-
-            } catch (error) {
-                const errorMessage = (error as Error).message || String(error);
-                Logger.error(`Ошибка при вызове AI (попытка ${attempts}/${maxAttempts}):`, error);
-
-
-                const isKeyRelatedError = errorMessage.includes('429') || errorMessage.includes('403') || errorMessage.includes('401');
-                const isRetriable = isKeyRelatedError || errorMessage.includes('503') || errorMessage.includes('timeout') || errorMessage.includes('Gemini API timeout') || errorMessage.includes('UNAVAILABLE');
-
-                if (isRetriable && attempts < maxAttempts) {
-                    if (isKeyRelatedError) {
-                        dashboard.addLogMessage(`Ошибка ключа "${apiKeyEntry?.name}". Немедленная повторная попытка с другим ключом...`, true);
-                        continue;
+        try {
+            const { responseText, logFilePath } = await this.callGeminiAPI(
+                prompt,
+                model,
+                batchFilePaths,
+                strategy.promptTemplate.id,
+                config,
+                60000,
+                {
+                    maxRetries: maxAttempts,
+                    baseDelayMs: 2000,
+                    onRetry: (attempt, maxRetries, delayMs, _error, isKeyError) => {
+                        if (isKeyError) {
+                            dashboard.addLogMessage(`Ошибка квоты/ключа. Повторная попытка ${attempt}/${maxRetries} с другим ключом...`, true);
+                        } else {
+                            const secondsToWait = (delayMs / 1000).toFixed(1);
+                            dashboard.addLogMessage(`Сетевая ошибка API. Повторная попытка ${attempt}/${maxRetries} через ${secondsToWait}с...`, true);
+                            dashboard.showRateLimitBanner(delayMs);
+                            setTimeout(() => dashboard.hideRateLimitBanner(), delayMs);
+                        }
                     }
-
-                    const exponentialDelayMs = baseDelayMs * Math.pow(2, attempts - 1);
-                    const jitterMs = Math.random() * 1000;
-                    const totalDelayMs = exponentialDelayMs + jitterMs;
-
-                    const secondsToWait = (totalDelayMs / 1000).toFixed(1);
-                    const msg = `Сетевая ошибка API. Повторная попытка ${attempts}/${maxAttempts} через ${secondsToWait}с...`;
-                    dashboard.addLogMessage(msg, true);
-                    dashboard.showRateLimitBanner(totalDelayMs);
-
-                    await this.sleep(totalDelayMs);
-                    dashboard.hideRateLimitBanner();
-                } else {
-                    dashboard.addLogMessage(`Критическая ошибка API: ${errorMessage}`, true);
-                    throw error;
                 }
+            );
+            if (logFilePath) {
+                const vaultName = (this.app.vault as any).getName?.() || '';
+                const logUrl = vaultName
+                    ? `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(logFilePath)}`
+                    : `obsidian://open?file=${encodeURIComponent(logFilePath)}`;
+                dashboard.addLogMessage(`API запрос успешен. [Смотреть лог](${logUrl})`);
             }
+
+            return this.parseBatchResponse(responseText);
+        } catch (error) {
+            const errorMessage = (error as Error).message || String(error);
+            dashboard.addLogMessage(`Критическая ошибка API: ${errorMessage}`, true);
+            throw error;
         }
-        throw new Error("Не удалось выполнить запрос к API после всех попыток.");
     }
 
     private async _applyResultsToFiles(results: AIProcessingResult[], batch: FileWithContent[], modelUsed: GeminiModel, dashboard: ProcessingDashboardView): Promise<number> {
@@ -284,8 +269,8 @@ export class AIEnrichmentEngine {
         return batches;
     }
 
-    public async callGeminiAPI(prompt: string, modelName: GeminiModel | string, batchFilePaths: string[], promptId: string, generationConfig: GenerationConfig, timeoutMs: number = 60000): Promise<{ responseText: string, logFilePath: string | null }> {
-        return this.client.callGeminiAPI(prompt, modelName, batchFilePaths, promptId, generationConfig, timeoutMs);
+    public async callGeminiAPI(prompt: string, modelName: GeminiModel | string, batchFilePaths: string[], promptId: string, generationConfig: GenerationConfig, timeoutMs: number = 60000, retryOptions?: GeminiRetryOptions): Promise<{ responseText: string, logFilePath: string | null }> {
+        return this.client.callGeminiAPI(prompt, modelName, batchFilePaths, promptId, generationConfig, timeoutMs, retryOptions);
     }
 
     public async getSemanticEmbedding(text: string): Promise<number[] | null> {

@@ -4,6 +4,12 @@ import { KeyManager } from '../KeyManager';
 import { VaultCortexSettings, GeminiModel, ApiKeyEntry } from '../settings';
 import { GoogleGenAI, GenerationConfig } from '@google/genai';
 
+export interface GeminiRetryOptions {
+    maxRetries?: number;
+    baseDelayMs?: number;
+    onRetry?: (attempt: number, maxRetries: number, delayMs: number, error: Error, isKeyError: boolean) => void;
+}
+
 export class GeminiClient {
     private app: App;
     private keyManager: KeyManager;
@@ -15,43 +21,81 @@ export class GeminiClient {
         this.settings = settings;
     }
 
-    public async callGeminiAPI(prompt: string, modelName: GeminiModel | string, batchFilePaths: string[], promptId: string, generationConfig: GenerationConfig, timeoutMs: number = 60000): Promise<{ responseText: string, logFilePath: string | null }> {
-        const apiKeyEntry = await this.keyManager.getNextKey();
-        if (!apiKeyEntry) throw new Error('Нет доступных или ВКЛЮЧЕННЫХ API ключей.');
+    public async callGeminiAPI(
+        prompt: string,
+        modelName: GeminiModel | string,
+        batchFilePaths: string[],
+        promptId: string,
+        generationConfig: GenerationConfig,
+        timeoutMs: number = 60000,
+        retryOptions: GeminiRetryOptions = {}
+    ): Promise<{ responseText: string, logFilePath: string | null }> {
+        const maxRetries = Math.max(1, retryOptions.maxRetries ?? 5);
+        const baseDelayMs = retryOptions.baseDelayMs ?? 2000;
 
         let logFilePath: string | null = null;
         if (this.settings.debugModeEnabled) {
             logFilePath = await this._logDebugData(prompt, "Pending...", modelName, batchFilePaths, promptId, generationConfig);
         }
 
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+        let lastError: Error | null = null;
 
-        try {
-            const ai = new GoogleGenAI({ apiKey: apiKeyEntry.key, dangerouslyAllowBrowser: true });
-            const finalConfig = { ...generationConfig, responseMimeType: "application/json", abortSignal: controller.signal };
+        for (let attempt = 1; attempt <= maxRetries; attempt++) {
+            const apiKeyEntry = await this.keyManager.getNextKey();
+            if (!apiKeyEntry) throw new Error('Нет доступных или ВКЛЮЧЕННЫХ API ключей.');
 
-            const response = await ai.models.generateContent({ model: modelName, contents: [{ role: "user", parts: [{ text: prompt }] }], config: finalConfig });
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-            clearTimeout(timeoutId);
+            try {
+                const ai = new GoogleGenAI({ apiKey: apiKeyEntry.key, dangerouslyAllowBrowser: true });
+                const finalConfig = { ...generationConfig, responseMimeType: "application/json", abortSignal: controller.signal };
 
-            const responseText = response.text || "";
+                const response = await ai.models.generateContent({ model: modelName, contents: [{ role: "user", parts: [{ text: prompt }] }], config: finalConfig });
 
-            if (this.settings.debugModeEnabled && logFilePath) { await this._appendToLogFile(logFilePath, responseText); }
-            if (response.promptFeedback?.blockReason) throw new Error(`AI request blocked: ${response.promptFeedback.blockReason}`);
-            if (response.candidates?.[0]?.finishReason === 'MAX_TOKENS') throw new Error("Ответ от AI был обрезан из-за лимита токенов.");
-            if (!responseText) throw new Error("Некорректный или пустой ответ от Gemini API.");
+                clearTimeout(timeoutId);
 
-            await this.keyManager.reportSuccess(apiKeyEntry.id);
-            return { responseText, logFilePath };
+                const responseText = response.text || "";
 
-        } catch (error) {
-            clearTimeout(timeoutId);
-            await this.keyManager.reportFailure(apiKeyEntry.id, error as Error);
-            const errorMessage = (error as Error).message || String(error);
-            Logger.error("Ошибка Gemini API:", error);
-            throw new Error(`Ошибка Gemini API: ${errorMessage}`);
+                if (this.settings.debugModeEnabled && logFilePath) { await this._appendToLogFile(logFilePath, responseText); }
+                if (response.promptFeedback?.blockReason) throw new Error(`AI request blocked: ${response.promptFeedback.blockReason}`);
+                if (response.candidates?.[0]?.finishReason === 'MAX_TOKENS') throw new Error("Ответ от AI был обрезан из-за лимита токенов.");
+                if (!responseText) throw new Error("Некорректный или пустой ответ от Gemini API.");
+
+                await this.keyManager.reportSuccess(apiKeyEntry.id);
+                return { responseText, logFilePath };
+
+            } catch (error) {
+                clearTimeout(timeoutId);
+                const err = error instanceof Error ? error : new Error(String(error));
+                const errorMessage = err.message || String(error);
+
+                const isNonRetriable =
+                    errorMessage.includes('AI request blocked') ||
+                    errorMessage.includes('лимита токенов');
+
+                if (!isNonRetriable) {
+                    await this.keyManager.reportFailure(apiKeyEntry.id, err);
+                }
+
+                lastError = new Error(`Ошибка Gemini API: ${errorMessage}`);
+                Logger.error(`Ошибка Gemini API (попытка ${attempt}/${maxRetries}):`, error);
+
+                if (isNonRetriable || attempt >= maxRetries) {
+                    throw lastError;
+                }
+
+                const isKeyError = errorMessage.includes('429') || errorMessage.includes('403') || errorMessage.includes('401') || errorMessage.includes('Quota');
+                const delayMs = isKeyError
+                    ? Math.min(1000, baseDelayMs)
+                    : baseDelayMs * Math.pow(2, attempt - 1) + Math.random() * 1000;
+
+                retryOptions.onRetry?.(attempt, maxRetries, delayMs, lastError, isKeyError);
+                await new Promise(res => setTimeout(res, delayMs));
+            }
         }
+
+        throw lastError ?? new Error('Не удалось выполнить запрос к API после всех попыток.');
     }
 
     public async getSemanticEmbedding(text: string): Promise<number[] | null> {

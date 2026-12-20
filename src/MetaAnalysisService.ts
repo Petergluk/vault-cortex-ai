@@ -113,29 +113,25 @@ export class MetaAnalysisService {
 
             const { system_prompt, user_prompt_template } = getDeduplicationPrompts(translatedField, Array.from(rawTermCounts.keys()), targetField);
 
-            let responseText = "";
-            let retries = 0; const maxRetries = 5;
-            while (retries < maxRetries) {
-                try {
-                    const result = await this.engine.callGeminiAPI(`${system_prompt}\n\n${user_prompt_template}`, modelToUse, [], 'meta_analysis_dedup', this.settings.synthesisGenerationConfig);
-                    responseText = result.responseText;
-                    break;
-                } catch (error) {
-                    retries++;
-                    const isRateLimit = String(error).includes('429') || String(error).includes('Quota');
-                    if (isRateLimit && retries < maxRetries) {
-                        const delayMs = 5000 * Math.pow(2, retries - 1);
-                        dashboard.addLogMessage(`⚠️ Лимит квоты (429). Ожидание ${delayMs / 1000} сек... (Попытка ${retries}/${maxRetries})`);
-                        await new Promise(res => setTimeout(res, delayMs));
-                    } else if (retries >= maxRetries) {
-                        throw new Error(`Превышено количество попыток (${maxRetries}) из-за ошибок API: ${error}`);
-                    } else {
-                        const delayMs = 2000;
-                        dashboard.addLogMessage(`⚠️ Ошибка API. Ожидание ${delayMs / 1000} сек... (Попытка ${retries}/${maxRetries})`);
-                        await new Promise(res => setTimeout(res, delayMs));
+            const { responseText } = await this.engine.callGeminiAPI(
+                `${system_prompt}\n\n${user_prompt_template}`,
+                modelToUse,
+                [],
+                'meta_analysis_dedup',
+                this.settings.synthesisGenerationConfig,
+                60000,
+                {
+                    maxRetries: 5,
+                    baseDelayMs: 5000,
+                    onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
+                        dashboard.addLogMessage(
+                            isKeyError
+                                ? `⚠️ Лимит квоты (429). Смена ключа... (Попытка ${attempt}/${maxRetries})`
+                                : `⚠️ Ошибка API. Ожидание ${(delayMs / 1000).toFixed(1)} сек... (Попытка ${attempt}/${maxRetries})`
+                        );
                     }
                 }
-            }
+            );
 
             dashboard.addLogMessage('3. Обработка ответа AI...');
             let parsedDeduplication: { field: string, items: { name: string, original_terms: string[] }[] } | null = null;
@@ -241,29 +237,25 @@ export class MetaAnalysisService {
 
             const { system_prompt, user_prompt_template } = getDescriptionPrompts(translatedField, termsNeedingDescription.map(t => t.name), vaultContext, targetField);
 
-            let responseText = "";
-            let retries = 0; const maxRetries = 5;
-            while (retries < maxRetries) {
-                try {
-                    const result = await this.engine.callGeminiAPI(`${system_prompt}\n\n${user_prompt_template}`, modelToUse, [], 'meta_analysis_desc', this.settings.synthesisGenerationConfig);
-                    responseText = result.responseText;
-                    break;
-                } catch (error) {
-                    retries++;
-                    const isRateLimit = String(error).includes('429') || String(error).includes('Quota');
-                    if (isRateLimit && retries < maxRetries) {
-                        const delayMs = 5000 * Math.pow(2, retries - 1);
-                        dashboard.addLogMessage(`⚠️ Лимит квоты (429). Ожидание ${delayMs / 1000} сек... (Попытка ${retries}/${maxRetries})`);
-                        await new Promise(res => setTimeout(res, delayMs));
-                    } else if (retries >= maxRetries) {
-                        throw new Error(`Превышено количество попыток (${maxRetries}) из-за ошибок API: ${error}`);
-                    } else {
-                        const delayMs = 2000;
-                        dashboard.addLogMessage(`⚠️ Ошибка API. Ожидание ${delayMs / 1000} сек... (Попытка ${retries}/${maxRetries})`);
-                        await new Promise(res => setTimeout(res, delayMs));
+            const { responseText } = await this.engine.callGeminiAPI(
+                `${system_prompt}\n\n${user_prompt_template}`,
+                modelToUse,
+                [],
+                'meta_analysis_desc',
+                this.settings.synthesisGenerationConfig,
+                60000,
+                {
+                    maxRetries: 5,
+                    baseDelayMs: 5000,
+                    onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
+                        dashboard.addLogMessage(
+                            isKeyError
+                                ? `⚠️ Лимит квоты (429). Смена ключа... (Попытка ${attempt}/${maxRetries})`
+                                : `⚠️ Ошибка API. Ожидание ${(delayMs / 1000).toFixed(1)} сек... (Попытка ${attempt}/${maxRetries})`
+                        );
                     }
                 }
-            }
+            );
 
             dashboard.addLogMessage('3. Сохранение итогового словаря...');
             let parsedResult: { field: string, items: { name: string, description: string }[] } | null = null;
@@ -415,32 +407,36 @@ export class MetaAnalysisService {
                 const userPromptTemplate = promptDef ? promptDef.user_prompt_template : 'Сгруппируй следующие теги:\n{TAGS_CHUNK}';
                 const userPrompt = userPromptTemplate.replace('{TAGS_CHUNK}', chunk.join('\n'));
 
-                let retries = 0; const maxRetries = 3;
-                while (retries < maxRetries) {
-                    try {
-                        // Используем synthesisGenerationConfig БЕЗ жесткого переопределения температуры (0.2)
-                        const result = await this.engine.callGeminiAPI(systemPrompt + '\n\n' + userPrompt, modelToUse, [], 'meta_tag_merge', this.settings.synthesisGenerationConfig);
+                try {
+                    const result = await this.engine.callGeminiAPI(
+                        systemPrompt + '\n\n' + userPrompt,
+                        modelToUse,
+                        [],
+                        'meta_tag_merge',
+                        this.settings.synthesisGenerationConfig,
+                        60000,
+                        {
+                            maxRetries: 3,
+                            baseDelayMs: 5000,
+                            onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
+                                dashboard.addLogMessage(
+                                    isKeyError
+                                        ? `⚠️ Лимит квоты, смена ключа... (${attempt}/${maxRetries})`
+                                        : `⚠️ Повтор запроса через ${(delayMs / 1000).toFixed(1)} сек... (${attempt}/${maxRetries})`
+                                );
+                            }
+                        }
+                    );
 
-                        const match = result.responseText.match(/\[[\s\S]*\]/);
-                        if (match && match[0]) {
-                            const parsed: import('./settings').PendingTagMergeItem[] = JSON.parse(match[0]);
-                            merges.push(...parsed.filter(p => p.sourceTags && p.sourceTags.length > 1));
-                            break; // Успешно распарсили, выходим из цикла retry
-                        } else {
-                            throw new Error("AI вернул ответ без JSON массива. Возможно слишком много тегов.");
-                        }
-                    } catch (error) {
-                        retries++;
-                        const isRateLimit = String(error).includes('429');
-                        if (isRateLimit && retries < maxRetries) {
-                            dashboard.addLogMessage(`⚠️ Лимит квоты, ждем 5 сек...`);
-                            await new Promise(r => setTimeout(r, 5000));
-                        } else if (retries >= maxRetries) {
-                            dashboard.addLogMessage(`❌ Ошибка AI при обработке пачки: ${error}`);
-                        } else {
-                            await new Promise(r => setTimeout(r, 2000));
-                        }
+                    const match = result.responseText.match(/\[[\s\S]*\]/);
+                    if (match && match[0]) {
+                        const parsed: import('./settings').PendingTagMergeItem[] = JSON.parse(match[0]);
+                        merges.push(...parsed.filter(p => p.sourceTags && p.sourceTags.length > 1));
+                    } else {
+                        throw new Error("AI вернул ответ без JSON массива. Возможно слишком много тегов.");
                     }
+                } catch (error) {
+                    dashboard.addLogMessage(`❌ Ошибка AI при обработке пачки: ${error}`);
                 }
                 dashboard.updateProgress(Math.min(i + CHUNK_SIZE, allTags.length), allTags.length);
             }

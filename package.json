@@ -19,7 +19,6 @@
   "dependencies": {
     "@google/genai": "^0.14.1",
     "ml-kmeans": "^5.0.0",
-    "natural": "^7.0.0",
     "zod": "^3.23.8"
   },
   "devDependencies": {

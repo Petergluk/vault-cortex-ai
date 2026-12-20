@@ -129,43 +129,32 @@ export class ClusteringService {
         const modelToUse = this.settings.modelRoles.synthesis;
 
         let responseText = "";
-        let retries = 0;
-        const maxRetries = 5;
-
-        while (retries < maxRetries) {
-            try {
-                const result = await this.engine.callGeminiAPI(
-                    prompt,
-                    modelToUse,
-                    [],
-                    'cluster_naming',
-                    this.settings.synthesisGenerationConfig
-                );
-                responseText = result.responseText;
-                break;
-            } catch (error) {
-                retries++;
-                const isRateLimit = String(error).includes('429') || String(error).includes('Quota') || String(error).includes('503');
-
-                if (isRateLimit && retries < maxRetries) {
-                    const delayMs = 5000 * Math.pow(2, retries - 1); // Exponential backoff: 5s, 10s, 20s...
-                    const msg = `⚠️ Лимит квоты или сервер перегружен. Ожидание ${delayMs / 1000} сек перед сменой ключа... (Попытка ${retries}/${maxRetries})`;
-                    if (dashboard) dashboard.addLogMessage(msg, true);
-                    else Logger.warn(msg);
-                    await new Promise(res => setTimeout(res, delayMs));
-                } else if (retries >= maxRetries) {
-                    const msg = `❌ Превышено количество попыток (${maxRetries}) из-за ошибок API: ${error}`;
-                    if (dashboard) dashboard.addLogMessage(msg, true);
-                    else Logger.error(msg);
-                    return [];
-                } else {
-                    const delayMs = 2000;
-                    const msg = `⚠️ Ошибка API. Смена ключа через ${delayMs / 1000} сек... (Попытка ${retries}/${maxRetries})`;
-                    if (dashboard) dashboard.addLogMessage(msg, true);
-                    else Logger.warn(msg);
-                    await new Promise(res => setTimeout(res, delayMs));
+        try {
+            const result = await this.engine.callGeminiAPI(
+                prompt,
+                modelToUse,
+                [],
+                'cluster_naming',
+                this.settings.synthesisGenerationConfig,
+                60000,
+                {
+                    maxRetries: 5,
+                    baseDelayMs: 5000,
+                    onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
+                        const msg = isKeyError
+                            ? `⚠️ Лимит квоты. Смена ключа... (Попытка ${attempt}/${maxRetries})`
+                            : `⚠️ Ошибка API. Повтор через ${(delayMs / 1000).toFixed(1)} сек... (Попытка ${attempt}/${maxRetries})`;
+                        if (dashboard) dashboard.addLogMessage(msg, true);
+                        else Logger.warn(msg);
+                    }
                 }
-            }
+            );
+            responseText = result.responseText;
+        } catch (error) {
+            const msg = `❌ Ошибка API при именовании кластеров: ${error}`;
+            if (dashboard) dashboard.addLogMessage(msg, true);
+            else Logger.error(msg);
+            return [];
         }
 
         try {

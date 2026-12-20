@@ -13,7 +13,7 @@
 
 import { App, PluginSettingTab, Setting, Notice, SliderComponent, Modal, ButtonComponent } from 'obsidian';
 import VaultCortex from './main';
-import { GeminiModel, GEMINI_RATE_LIMITS, EmbeddingModel, TokenizerMode, ApiKeyEntry } from './settings';
+import { GeminiModel, GEMINI_RATE_LIMITS, EmbeddingModel, ApiKeyEntry } from './settings';
 import { renderTaxonomyView, renderRubricatorView } from './settings-editors';
 import { renderMagicOrganizeView, renderPromptsView } from './settings-views';
 
@@ -150,19 +150,6 @@ new Setting(containerEl).setName('Модель для синтеза (Synthesis)
             .addOption('modified', 'Дата изменения').addOption('quality_score', 'Качество')
             .setValue(this.plugin.settings.browserDefaultSortOrder).onChange(async (value: any) => { this.plugin.settings.browserDefaultSortOrder = value; await this.plugin.saveSettings(); }));
         new Setting(advancedDetails).setName('Количество тематических столов (Кластеры)').addSlider(slider => slider.setLimits(5, 50, 1).setValue(this.plugin.settings.numberOfClusters).setDynamicTooltip().onChange(async (value) => { this.plugin.settings.numberOfClusters = value; await this.plugin.saveSettings(); }));
-        new Setting(advancedDetails)
-            .setName('Режим анализатора слов (Tokenizer)')
-            .setDesc('Определяет, какие символы считать "словами" при лексическом анализе.')
-            .addDropdown(dd => dd
-                .addOption('unicode', 'Unicode (Все языки)')
-                .addOption('latin', 'Только латиница (a-z)')
-                .addOption('cyrillic', 'Только кириллица (а-я)')
-                .setValue(this.plugin.settings.tokenizerMode)
-                .onChange(async (value: TokenizerMode) => {
-                    this.plugin.settings.tokenizerMode = value;
-                    await this.plugin.saveSettings();
-                })
-            );
 
         advancedDetails.createEl('h4', { text: 'Отладка' });
         new Setting(advancedDetails).setName('Режим отладки (сохранять ответы ИИ)').addToggle(toggle => toggle.setValue(this.plugin.settings.debugModeEnabled).onChange(async (value) => { this.plugin.settings.debugModeEnabled = value; await this.plugin.saveSettings(); }));

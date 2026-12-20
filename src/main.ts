@@ -245,33 +245,6 @@ export default class VaultCortex extends Plugin {
         }
     }
 
-    async findLexicallySimilarToCurrentFile() {
-        const activeFile = this.app.workspace.getActiveFile();
-        if (!activeFile) { new Notice('Нет активного файла.'); return; }
-
-        let cancelled = false;
-        const frag = document.createDocumentFragment();
-        const wrapper = frag.createEl('div', { cls: 'vcai-loading-notice' });
-        wrapper.createEl('span', { cls: 'vcai-spinner' });
-        wrapper.createEl('span', { text: 'Поиск похожих файлов (по терминам)...' });
-        const cancelBtn = wrapper.createEl('button', { text: 'Отменить', cls: 'vcai-cancel-btn' });
-        cancelBtn.onclick = () => { cancelled = true; };
-        const notice = new Notice(frag, 0);
-
-        try {
-            const similarFiles = await this.services.indexer.findLexicallySimilarFiles(activeFile.path, 0.1, 15);
-            notice.hide();
-            if (cancelled) { new Notice('Поиск отменён.'); return; }
-            if (similarFiles.length === 0) { new Notice('Похожие файлы (по терминам) не найдены. Возможно, требуется полная переиндексация.'); }
-            else { new SimilarFilesModal(this.app, activeFile.basename, similarFiles, 'похожие по терминам').open(); }
-        } catch (error) {
-            notice.hide();
-            if (cancelled) { new Notice('Поиск отменён.'); return; }
-            new Notice('Ошибка при локальном поиске: ' + (error as Error).message);
-            Logger.error(error);
-        }
-    }
-
     // (onunload is defined above)
 
     async loadSettings() {

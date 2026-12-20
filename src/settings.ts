@@ -17,7 +17,6 @@ import { SortField } from './browser/types';
 
 export type GeminiModel = 'gemini-3.1-pro-preview' | 'gemini-3-pro-preview' | 'gemini-3-flash-preview' | 'gemini-2.5-pro' | 'gemini-2.5-flash' | 'gemini-2.5-flash-latest' | 'gemini-2.5-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-flash-lite-preview';
 export type EmbeddingModel = 'gemini-embedding-001' | 'gemini-embedding-exp-03-07';
-export type TokenizerMode = 'unicode' | 'latin' | 'cyrillic';
 
 export const GEMINI_RATE_LIMITS: Record<GeminiModel, number> = {
     'gemini-3.1-pro-preview': 2,
@@ -91,19 +90,17 @@ export interface VaultCortexSettings {
     analyzeSubfolders: boolean;
     autoOrganize: boolean;
     requestsPerMinute: number;
-    modelRoles: { enrichment: GeminiModel; synthesis: GeminiModel; local: string; };
+    modelRoles: { enrichment: GeminiModel; synthesis: GeminiModel; };
     embeddingModel: EmbeddingModel;
     enrichmentGenerationConfig: GenerationConfig;
     synthesisGenerationConfig: GenerationConfig;
     browserNotesPerPage: number;
     browserDefaultSortOrder: SortField;
-    yamlMigrationCompleted: boolean;
     debugModeEnabled: boolean;
     debugLogRetentionDays: number; // 0 = keep forever, >0 = delete logs older than N days
     genesisStage: GenesisStage;
     numberOfClusters: number;
     clusterNames: ClusterNameItem[];
-    tokenizerMode: TokenizerMode;
     tagMergeChunkSize: number;
 }
 
@@ -125,18 +122,16 @@ export const DEFAULT_SETTINGS: VaultCortexSettings = {
     analyzeSubfolders: true,
     autoOrganize: false,
     requestsPerMinute: GEMINI_RATE_LIMITS['gemini-2.5-flash'],
-    modelRoles: { enrichment: 'gemini-2.5-flash', synthesis: 'gemini-2.5-pro', local: 'llama3' },
+    modelRoles: { enrichment: 'gemini-2.5-flash', synthesis: 'gemini-2.5-pro' },
     embeddingModel: 'gemini-embedding-001',
     enrichmentGenerationConfig: { temperature: 0.5, topP: 0.95, maxOutputTokens: 8192 },
     synthesisGenerationConfig: { temperature: 0.7, topP: 0.9, maxOutputTokens: 8192 },
     browserNotesPerPage: 50,
     browserDefaultSortOrder: 'path',
-    yamlMigrationCompleted: false,
     debugModeEnabled: false,
     debugLogRetentionDays: 1,
     genesisStage: 'initial',
     numberOfClusters: 15,
     clusterNames: [],
-    tokenizerMode: 'unicode',
     tagMergeChunkSize: 2000,
 };
