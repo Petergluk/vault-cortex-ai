@@ -134,11 +134,10 @@ export class VisualNoteBrowser extends ItemView {
     }
 
     async loadInitialData(showNotice: boolean = true) {
-        if (showNotice) {
-            new Notice('Загрузка данных браузера...', 0);
-        }
+        const loadingNotice = showNotice ? new Notice('Загрузка данных браузера...', 0) : null;
         const allFiles = await this.indexer.getAllIndexedFiles();
         this.stateManager.setAllFiles(allFiles);
+        loadingNotice?.hide();
         if (showNotice) {
             this.app.workspace.trigger('layout-change'); // Force update sidebar/views to hide notice
             this.app.workspace.getLeavesOfType(VIEW_TYPE_VISUAL_BROWSER).forEach(leaf => {
@@ -207,7 +206,6 @@ export class VisualNoteBrowser extends ItemView {
         });
 
         this.renderVisibleFiles();
-        this.leaf.setViewState({ type: VIEW_TYPE_VISUAL_BROWSER, state: this.getViewState(), active: true });
     }
 
     private renderVisibleFiles() {
@@ -434,7 +432,8 @@ export class VisualNoteBrowser extends ItemView {
         }
 
         const currentSelected = this.stateManager.selectedFiles;
-        this.stateManager.setAllFiles(this.stateManager.filteredFiles.filter(f => !currentSelected.has(f.path)));
+        const allRemaining = (await this.indexer.getAllIndexedFiles()).filter(f => !currentSelected.has(f.path));
+        this.stateManager.setAllFiles(allRemaining);
         this.stateManager.selectedFiles.clear();
         new Notice(`Удалено ${deletedCount} файлов.`);
         this.renderAll();

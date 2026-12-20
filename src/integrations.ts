@@ -17,11 +17,6 @@ export function registerIntegrationEvents(plugin: VaultCortex) {
                         .onClick(() => plugin.findSimilarToCurrentFile());
                 });
                 menu.addItem((item) => {
-                    item.setTitle('AI-Поиск: Найти похожие (Лингвистические векторы)')
-                        .setIcon('search-code')
-                        .onClick(() => plugin.findLexicallySimilarToCurrentFile());
-                });
-                menu.addItem((item) => {
                     item.setTitle('AI-Синтез: Создать мастер-текст')
                         .setIcon('combine')
                         .onClick(async () => {

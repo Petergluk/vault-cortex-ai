@@ -167,8 +167,7 @@ export class AIEnrichmentEngine {
             attempts++;
             let apiKeyEntry: ApiKeyEntry | null = null;
             try {
-                apiKeyEntry = await this.keyManager.getNextKey();
-                dashboard.addLogMessage(`Попытка ${attempts}/${maxAttempts} с ключом "${apiKeyEntry.name}"...`);
+                dashboard.addLogMessage(`Попытка ${attempts}/${maxAttempts}...`);
 
                 const payload = strategy.buildPayload(batch);
                 const prompt = strategy.buildPrompt(payload);
@@ -183,16 +182,12 @@ export class AIEnrichmentEngine {
                     dashboard.addLogMessage(`API запрос успешен. [Смотреть лог](${logUrl})`);
                 }
 
-                await this.keyManager.reportSuccess(apiKeyEntry.id);
                 return this.parseBatchResponse(responseText);
 
             } catch (error) {
                 const errorMessage = (error as Error).message || String(error);
                 Logger.error(`Ошибка при вызове AI (попытка ${attempts}/${maxAttempts}):`, error);
 
-                if (apiKeyEntry) {
-                    await this.keyManager.reportFailure(apiKeyEntry.id, error as Error);
-                }
 
                 const isKeyRelatedError = errorMessage.includes('429') || errorMessage.includes('403') || errorMessage.includes('401');
                 const isRetriable = isKeyRelatedError || errorMessage.includes('503') || errorMessage.includes('timeout') || errorMessage.includes('Gemini API timeout') || errorMessage.includes('UNAVAILABLE');
@@ -386,9 +381,9 @@ export class AIEnrichmentEngine {
                 const aiTags = new Set(this.indexer.normalizeTags(dataToSave.tags) || []);
                 const mergedTags = new Set([...existingTags, ...aiTags]);
                 if (mergedTags.size > 0) fm.tags = Array.from(mergedTags); else delete fm.tags;
-                delete dataToSave.tags;
+                const { tags: _ignoredTags, ...restData } = dataToSave;
                 delete fm.filename; delete fm.sense_id_plain; delete fm.embedding;
-                Object.assign(fm, dataToSave);
+                Object.assign(fm, restData);
                 fm.processed_date = new Date().toISOString().slice(0, 10);
                 fm.ai_model = modelUsed;
             });
@@ -399,13 +394,12 @@ export class AIEnrichmentEngine {
         }
     }
 
-    private _filterFiles(files: TFile[], promptId: string): { filesToProcess: TFile[], skippedCount: number } {
-        const isSingleFileOverride = files.length === 1;
+    private _filterFiles(files: TFile[], promptId: string, forceReprocess: boolean = false): { filesToProcess: TFile[], skippedCount: number } {
         const filesToProcess = files.filter(file => {
             // Always respect exclude folders (even in single-file mode)
-            if (this.settings.excludeFolders?.some((folder: string) => folder && file.path.startsWith(folder + '/') || file.path.startsWith(folder))) return false;
+            if (this.settings.excludeFolders?.some((folder: string) => folder && (file.path === folder || file.path.startsWith(folder + '/')))) return false;
 
-            if (this.settings.skipProcessedFiles && !isSingleFileOverride) {
+            if (this.settings.skipProcessedFiles && !forceReprocess) {
                 const cache = this.app.metadataCache.getFileCache(file);
                 if (!cache?.frontmatter) return true; // Всегда обрабатывать файлы без frontmatter
 

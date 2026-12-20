@@ -39,6 +39,7 @@ export class ProcessingDashboardView extends ItemView {
     private rateLimitTimer: HTMLElement;
     private rateLimitTimeout: ReturnType<typeof setTimeout> | null = null;
     private spinnerEl: HTMLElement;
+    private interactiveContainer: HTMLElement;
     public plugin: VaultCortex;
 
     constructor(leaf: WorkspaceLeaf, plugin?: VaultCortex) {
@@ -286,7 +287,8 @@ export class ProcessingDashboardView extends ItemView {
 const pBody = pt.createTBody();
 // Сортировка целевых тегов по алфавиту (создаём копию, чтобы не мутировать оригинальный массив)
 const sortedPendingReview = [...pendingReview].sort((a, b) => a.targetTag.localeCompare(b.targetTag));
-sortedPendingReview.forEach((item, index) => {
+sortedPendingReview.forEach((item) => {
+            const realIndex = pendingReview.indexOf(item);
             const row = pBody.createEl('tr');
             row.style.verticalAlign = 'top';
 
@@ -298,8 +300,8 @@ sortedPendingReview.forEach((item, index) => {
             div.style.borderRadius = '4px';
             div.onblur = async () => {
                 const newTag = div.innerText.trim();
-                if (newTag && pendingReview[index].targetTag !== newTag) {
-                    pendingReview[index].targetTag = newTag;
+                if (newTag && item.targetTag !== newTag) {
+                    item.targetTag = newTag;
                     await this.plugin!.saveSettings();
                 }
             };
@@ -360,7 +362,7 @@ sortedPendingReview.forEach((item, index) => {
             setIcon(duplicateBtn, 'copy');
             duplicateBtn.addEventListener('click', async () => {
                 const clone = { targetTag: item.targetTag + '_split', sourceTags: [...item.sourceTags] };
-                pendingReview.splice(index + 1, 0, clone);
+                if (realIndex !== -1) pendingReview.splice(realIndex + 1, 0, clone);
                 await this.plugin!.saveSettings();
                 this.renderTagPendingReview();
             });
@@ -368,7 +370,7 @@ sortedPendingReview.forEach((item, index) => {
             const deleteBtn = actionsFlex.createEl('div', { cls: 'clickable-icon', title: 'Избежать слияния этой группы (Удалить)' });
             setIcon(deleteBtn, 'trash');
             deleteBtn.addEventListener('click', async () => {
-                pendingReview.splice(index, 1);
+                if (realIndex !== -1) pendingReview.splice(realIndex, 1);
                 await this.plugin!.saveSettings();
                 this.renderTagPendingReview();
             });

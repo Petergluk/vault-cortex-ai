@@ -60,7 +60,6 @@ export class VaultIndexer {
     private settings: VaultCortexSettings;
     private index: VaultIndex | null = null;
     private indexPath: string;
-    private tfidfEngine: TFIDFEngine;
     private lock: AsyncLock;
     private pluginEvents: VaultCortexEventEmitter;
 
@@ -92,18 +91,6 @@ export class VaultIndexer {
             if (dashboard) {
                 dashboard.addLogMessage(`Найдено ${totalFiles} файлов для индексации.`);
                 dashboard.updateProgress(0, totalFiles * 2.5);
-            }
-
-            const corpus: { content: string }[] = [];
-            for (let i = 0; i < totalFiles; i++) {
-                corpus.push({ content: await this.app.vault.cachedRead(files[i]) });
-                if (i % CHUNK_SIZE === 0) {
-                    if (dashboard) {
-                        dashboard.setTitle(`Этап 1/4: Чтение файлов... (${Math.round((i / totalFiles) * 100)}%)`);
-                        dashboard.updateProgress(i, totalFiles * 2.5);
-                    }
-                    await this.sleep(0);
-                }
             }
 
             let indexedFiles: IndexedFile[] = [];
@@ -138,7 +125,7 @@ export class VaultIndexer {
                 indexed_at: new Date().toISOString(),
                 stats,
                 files: indexedFiles,
-                embeddings: this.index?.embeddings || {}
+                embeddings: { ...(this.index?.embeddings || {}), ...embeddings }
             };
 
             await this._saveIndexInternal();

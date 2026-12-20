@@ -460,7 +460,7 @@ export class ServiceFacade {
 
     public async runTagMerging(config: { autoApply: boolean, passes: number, deleteSingletons: boolean }): Promise<void> {
         return this.plugin.withErrorHandler(
-            () => this.metaAnalysisService.startTagMerging(config),
+            () => this.metaAnalysisService.startTagMerging(Boolean(config?.autoApply)),
             'Анализ тегов'
         );
     }

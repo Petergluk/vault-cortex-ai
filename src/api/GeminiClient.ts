@@ -29,7 +29,7 @@ export class GeminiClient {
 
         try {
             const ai = new GoogleGenAI({ apiKey: apiKeyEntry.key, dangerouslyAllowBrowser: true });
-            const finalConfig = { ...generationConfig, responseMimeType: "application/json" };
+            const finalConfig = { ...generationConfig, responseMimeType: "application/json", abortSignal: controller.signal };
 
             const response = await ai.models.generateContent({ model: modelName, contents: [{ role: "user", parts: [{ text: prompt }] }], config: finalConfig });
 

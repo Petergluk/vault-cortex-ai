@@ -511,7 +511,7 @@ export class MetaAnalysisService {
             await this.saveSettings();
 
             if (autoApply) {
-                dashboard.addLogMessage(`\\n🚀 Режим "Автопилот": автоматически применяем найденные ${this.settings.pendingTagReview.length} групп слияния...`);
+                dashboard.addLogMessage(`\n🚀 Режим "Автопилот": автоматически применяем найденные ${this.settings.pendingTagReview.length} групп слияния...`);
                 await this.applyTagMerges(this.settings.pendingTagReview);
 
                 // Очищаем очередь, так как все применено

@@ -85,7 +85,7 @@ export class KeyManager {
 
         const errorMessage = error.message.toLowerCase();
         // Automatically disable keys that are clearly invalid (e.g., auth errors)
-        if (errorMessage.includes('401') || errorMessage.includes('403') || errorMessage.includes('permission denied') || errorMessage.includes('invalid api key')) {
+        if (errorMessage.includes('api_key_invalid') || errorMessage.includes('invalid api key')) {
             key.enabled = false;
         }
 

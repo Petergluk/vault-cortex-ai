@@ -152,19 +152,11 @@ export class AISidebarView extends ItemView {
     private async renderSimilarFiles(indexedFile: IndexedFile | null) {
         this.similarFilesContainer.createEl('h3', { text: '🔍 Похожие Заметки (Динамический Контекст)' });
 
-        const localSearch = this.similarFilesContainer.createDiv('vcai-search-group');
-        const localH4 = localSearch.createEl('h4', { text: 'По терминам (Локальный TF-IDF)' });
-        localH4.setAttribute('title', 'Поиск по ключевым словам и их весу в хранилище (TF-IDF). Мгновенно, но ищет лексическую схожесть.');
-
         const semanticSearch = this.similarFilesContainer.createDiv('vcai-search-group');
         const semanticH4 = semanticSearch.createEl('h4', { text: 'Семантически (Sense ID)' });
         semanticH4.setAttribute('title', 'Поиск по смыслу и концепции (Embedding). Требует Sense ID (AI-анализ).');
 
         if (!this.file) return;
-
-        // 1. Lexical Search (Local)
-        const lexicalFiles = await this.indexer.findLexicallySimilarFiles(this.file.path, 0.1, 5);
-        this.renderSimilarFilesList(localSearch, lexicalFiles, 'lexical');
 
         // 2. Semantic Search (API-based, only if sense_id exists)
         if (indexedFile?.metadata?.sense_id) {

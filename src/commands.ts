@@ -16,7 +16,6 @@ export function registerPluginCommands(plugin: VaultCortex) {
         callback: () => plugin.services.cleanPluginMetadata()
     });
     plugin.addCommand({ id: 'find-semantic-similar-to-current', name: 'AI-Поиск: Найти похожие (Смысловые векторы)', callback: () => plugin.findSimilarToCurrentFile() });
-    plugin.addCommand({ id: 'find-lexically-similar-notes', name: 'AI-Поиск: Найти похожие (Лингвистические векторы)', callback: () => plugin.findLexicallySimilarToCurrentFile() });
     plugin.addCommand({ id: 'reindex-vault', name: 'Обслуживание: Принудительная переиндексация и кластеризация', callback: async () => { await plugin.services.runFullReindexAndClustering(true); } });
     plugin.addCommand({ id: 'find-semantic-duplicates-report', name: 'AI-Поиск: Найти семантические дубликаты (Отчет)', callback: () => plugin.services.synthesizer.findAndReportDuplicates(0.85) });
     plugin.addCommand({
