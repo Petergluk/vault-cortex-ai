@@ -594,6 +594,14 @@ export class MetaAnalysisService {
             swapMapLower.set(src.toLowerCase(), target);
         }
 
+        // Один общий RegExp (длинные теги первыми), чтобы не перекомпилировать сотни регулярных выражений на каждый файл
+        const sortedOldTags = Array.from(swapMap.keys())
+            .sort((a, b) => b.length - a.length)
+            .map(tag => tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+        const combinedTagRegex = sortedOldTags.length > 0
+            ? new RegExp(`(^|\\s)#(${sortedOldTags.join('|')})(?=[^\\p{L}\\p{N}_\\/-]|$)`, 'gu')
+            : null;
+
         for (let i = 0; i < files.length; i++) {
             const file = files[i];
             let changed = false;
@@ -647,14 +655,16 @@ export class MetaAnalysisService {
             let content = await this.app.vault.read(file);
             let originalContent = content;
 
-            for (const [oldTag, newTag] of swapMap.entries()) {
-                // Экранируем спецсимволы, чтобы RegExp не сломался
-                const escapedOldTag = oldTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                // Regex: Находим `#oldTag` (case-sensitive для точного совпадения),
-                // который не продолжается другими символами тега.
-                // Флаг 'u' и \p{L} / \p{N} обязательны для корректной поддержки кириллицы.
-                const regex = new RegExp(`(^|\\s)#(${escapedOldTag})(?=[^\\p{L}\\p{N}_\\/-]|$)`, 'gu');
-                content = content.replace(regex, `$1#${newTag}`);
+            if (combinedTagRegex) {
+                // Пропускаем fenced code blocks (``` и ~~~), заменяем только в обычном тексте
+                const segments = content.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g);
+                for (let s = 0; s < segments.length; s += 2) {
+                    segments[s] = segments[s].replace(combinedTagRegex, (match, prefix, oldTag) => {
+                        const replacement = swapMap.get(oldTag);
+                        return replacement ? `${prefix}#${replacement}` : match;
+                    });
+                }
+                content = segments.join('');
             }
 
             if (content !== originalContent) {
@@ -673,6 +683,9 @@ export class MetaAnalysisService {
             if (i % 20 === 0) dashboard.updateProgress(i, files.length);
         }
 
+        if (modifiedCount > 0) {
+            await this.indexer.saveIndex();
+        }
         dashboard.updateProgress(files.length, files.length);
         dashboard.addLogMessage(`✅ Физическое обновление файлов завершено. Изменено файлов: ${modifiedCount}.`);
 

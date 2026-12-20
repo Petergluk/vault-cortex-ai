@@ -21,33 +21,10 @@ import { VaultCortexSettings, GeminiModel, ApiKeyEntry } from './settings';
 import { DataManager } from './DataManager';
 import { ProcessingDashboardView, DashboardStats } from './dashboard';
 import { AIProcessingStrategy, FileWithContent, TextAnalyzerStrategy, CategorizerStrategy } from './AI/strategies';
-import { z, ZodError } from 'zod';
 import { KeyManager } from './KeyManager';
+import { AIProcessingResult, parseBatchResponse as sharedParseBatchResponse } from './AI/responseParser';
 
-// --- ZOD SCHEMA FOR AI RESPONSE VALIDATION ---
-
-const TagsSchema = z.union([
-    z.string().transform(s => s.split(',').map(tag => tag.trim()).filter(t => t.length > 0)),
-    z.array(z.string()).optional(),
-]).optional();
-
-const AIProcessingResultSchema = z.object({
-    filename: z.string().min(1, "filename is required"),
-    suggested_path: z.string().nullish(),
-    tags: TagsSchema,
-    content_type: z.string().nullish(),
-    status: z.string().nullish(),
-    project: z.string().nullish(),
-    quality_score: z.union([z.number().int().min(1).max(10), z.string()]).nullish().transform(val => {
-        if (typeof val === 'string') return parseInt(val) || undefined;
-        return val ?? undefined;
-    }),
-    summary: z.string().nullish(),
-    sense_id: z.string().nullish(),
-}).passthrough(); // Allow extra fields without breaking
-
-type AIProcessingResult = z.infer<typeof AIProcessingResultSchema>;
-// ---------------------------------------------
+// Response schema and balanced-brace parser moved to ./AI/responseParser.ts
 
 export class AIEnrichmentEngine {
     private app: App;
@@ -69,11 +46,11 @@ export class AIEnrichmentEngine {
         this.client = new GeminiClient(app, keyManager, settings);
     }
 
-    public async analyzeFiles(files: TFile[]): Promise<{ successCount: number; skippedCount: number }> {
+    public async analyzeFiles(files: TFile[], forceReprocess: boolean = false): Promise<{ successCount: number; skippedCount: number }> {
         try {
             const strategy = new TextAnalyzerStrategy(this.dataManager, this.settings);
             // Text Analyzer can handle large batches, so maxBatchSizeOverride is null
-            return await this._runProcessingWithStrategy("Таксономический анализ", files, strategy, null);
+            return await this._runProcessingWithStrategy("Таксономический анализ", files, strategy, null, forceReprocess);
         } catch (e) {
             new Notice(`Ошибка подготовки анализа: ${(e as Error).message}`);
             return { successCount: 0, skippedCount: files.length };
@@ -91,7 +68,7 @@ export class AIEnrichmentEngine {
         }
     }
 
-    private async _runProcessingWithStrategy(operationName: string, files: TFile[], strategy: AIProcessingStrategy, maxBatchSizeOverride: number | null): Promise<{ successCount: number; skippedCount: number }> {
+    private async _runProcessingWithStrategy(operationName: string, files: TFile[], strategy: AIProcessingStrategy, maxBatchSizeOverride: number | null, forceReprocess: boolean = false): Promise<{ successCount: number; skippedCount: number }> {
         this.abortController = new AbortController();
         const dashboard = await this.openDashboard();
         if (!dashboard) return { successCount: 0, skippedCount: files.length };
@@ -103,7 +80,7 @@ export class AIEnrichmentEngine {
         let totalSkipped = 0;
 
         try {
-            const { filesToProcess, skippedCount } = this._filterFiles(files, strategy.promptTemplate.id);
+            const { filesToProcess, skippedCount } = this._filterFiles(files, strategy.promptTemplate.id, forceReprocess);
             totalSkipped = skippedCount;
             const totalFiles = files.length;
 
@@ -316,39 +293,11 @@ export class AIEnrichmentEngine {
     }
 
     private parseBatchResponse(responseJson: string): AIProcessingResult[] {
-        let parsed: unknown;
         try {
-            const match = responseJson.match(/```json\n([\s\S]*?)\n```/);
-            const cleanJsonText = match ? match[1] : responseJson;
-            parsed = JSON.parse(cleanJsonText.trim());
-
-        } catch (e) {
-            const recoverableResults: AIProcessingResult[] = [];
-            const objectCandidates = responseJson.match(/{[\s\S]*?}/g);
-            if (!objectCandidates) {
-                throw new Error('AI returned non-JSON response that could not be recovered.');
-            }
-            for (const candidate of objectCandidates) {
-                try {
-                    const validatedObject = AIProcessingResultSchema.parse(JSON.parse(candidate));
-                    recoverableResults.push(validatedObject);
-                } catch (error) { /* ignore invalid candidates */ }
-            }
-            if (recoverableResults.length > 0) return recoverableResults;
-            throw new Error(`Failed to parse batch response: ${(e as Error).message}. Raw: ${responseJson.substring(0, 200)}`);
-        }
-
-        try {
-            const arrayToValidate = Array.isArray(parsed) ? parsed : [parsed];
-            return z.array(AIProcessingResultSchema).parse(arrayToValidate);
-
+            return sharedParseBatchResponse(responseJson);
         } catch (error) {
-            const errorMessage = error instanceof ZodError
-                ? `Validation error: ${error.issues.map(i => i.message).join('; ')}`
-                : (error as Error).message;
-
-            Logger.error("Zod Validation Failed:", error);
-            throw new Error(`Invalid batch response structure: ${errorMessage}`);
+            Logger.error("Batch response parsing failed:", error);
+            throw error;
         }
     }
 

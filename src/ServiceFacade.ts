@@ -152,7 +152,7 @@ export class ServiceFacade {
         new Notice('🪄 Этап 3: Раскладываю всё по полочкам (Classification)...', 5000);
         this.settings.useTaxonomyInAnalysis = true;
         await this.plugin.saveSettings();
-        const { successCount } = await this.engine.analyzeFiles(files);
+        const { successCount } = await this.engine.analyzeFiles(files, true);
 
         this.settings.genesisStage = 'classified';
         await this.plugin.saveSettings();
@@ -198,7 +198,7 @@ export class ServiceFacade {
         this.settings.useTaxonomyInAnalysis = true;
         await this.plugin.saveSettings();
 
-        const { successCount } = await this.engine.analyzeFiles(files);
+        const { successCount } = await this.engine.analyzeFiles(files, true);
 
         if (successCount > 0) {
             this.settings.genesisStage = 'classified';
@@ -257,7 +257,7 @@ export class ServiceFacade {
             let changed = false;
             await this.app.fileManager.processFrontMatter(file, (fm) => {
                 for (const field of fieldsToRemove) {
-                    if (fm[field]) { delete fm[field]; changed = true; }
+                    if (field in fm && fm[field] !== undefined) { delete fm[field]; changed = true; }
                 }
             });
             if (changed) cleanedCount++;

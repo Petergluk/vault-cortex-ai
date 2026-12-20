@@ -60,13 +60,18 @@ export class VaultIndexer {
     private settings: VaultCortexSettings;
     private index: VaultIndex | null = null;
     private indexPath: string;
+    private embeddingsPath: string;
+    private embeddingsDirty: boolean = false;
+    private saveTimer: ReturnType<typeof setTimeout> | null = null;
     private lock: AsyncLock;
     private pluginEvents: VaultCortexEventEmitter;
 
     constructor(app: App, settings: VaultCortexSettings, events: VaultCortexEventEmitter) {
         this.app = app;
         this.settings = settings;
-        this.indexPath = `${this.app.vault.configDir}/plugins/vault-cortex-ai/metadata_cache.json`;
+        const baseDir = `${this.app.vault.configDir}/plugins/vault-cortex-ai`;
+        this.indexPath = `${baseDir}/metadata_cache.json`;
+        this.embeddingsPath = `${baseDir}/embeddings_cache.json`;
         this.lock = new AsyncLock();
         this.pluginEvents = events;
     }
@@ -127,6 +132,7 @@ export class VaultIndexer {
                 files: indexedFiles,
                 embeddings: { ...(this.index?.embeddings || {}), ...embeddings }
             };
+            this.embeddingsDirty = true;
 
             await this._saveIndexInternal();
             const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -229,7 +235,7 @@ export class VaultIndexer {
             if (!this.index) throw new Error('Не удалось загрузить индекс для обновления после AI-обработки.');
             const fileIndex = this.index.files.findIndex(f => f.path === file.path);
             const plainSenseId = metadata.sense_id ? (this.extractPlainSenseId(metadata.sense_id) || metadata.sense_id) : null;
-            if (plainSenseId && vector) { this.index.embeddings[plainSenseId] = vector; }
+            if (plainSenseId && vector) { this.index.embeddings[plainSenseId] = vector; this.embeddingsDirty = true; }
             const newIndexedFile = await this.indexFile(file);
             if (newIndexedFile) {
                 newIndexedFile.metadata = { ...newIndexedFile.metadata, ...metadata };
@@ -239,7 +245,7 @@ export class VaultIndexer {
                 this.index.files.splice(fileIndex, 1);
             }
             this.index.stats = this.calculateStats(this.index.files);
-            await this._saveIndexInternal();
+            this.scheduleSave();
         } finally {
             release();
         }
@@ -254,6 +260,7 @@ export class VaultIndexer {
             if (metadata.sense_id && metadata.embedding) {
                 const plainSenseId = this.extractPlainSenseId(metadata.sense_id) || metadata.sense_id;
                 this.index.embeddings[plainSenseId] = metadata.embedding;
+                this.embeddingsDirty = true;
                 delete metadata.embedding;
             }
             if (fileIndex !== -1) { this.index.files[fileIndex].metadata = { ...this.index.files[fileIndex].metadata, ...metadata }; }
@@ -265,7 +272,7 @@ export class VaultIndexer {
                 }
             }
             this.index.stats = this.calculateStats(this.index.files);
-            await this._saveIndexInternal();
+            this.scheduleSave();
         } finally {
             release();
         }
@@ -289,7 +296,7 @@ export class VaultIndexer {
                 }
             }
             this.index.stats = this.calculateStats(this.index.files);
-            await this._saveIndexInternal();
+            this.scheduleSave();
         } finally {
             release();
         }
@@ -340,7 +347,9 @@ export class VaultIndexer {
         });
         const groups: Map<string, Set<string>> = new Map();
         const similarities: Map<string, number> = new Map();
+        const fileByPath = new Map(filesWithEmbeddings.map(f => [f.path, f]));
         for (let i = 0; i < filesWithEmbeddings.length; i++) {
+            if (i > 0 && i % 100 === 0) await this.sleep(0);
             for (let j = i + 1; j < filesWithEmbeddings.length; j++) {
                 const file1 = filesWithEmbeddings[i]; const file2 = filesWithEmbeddings[j];
                 const id1 = this.extractPlainSenseId(file1.metadata!.sense_id!)!; const id2 = this.extractPlainSenseId(file2.metadata!.sense_id!)!;
@@ -361,7 +370,7 @@ export class VaultIndexer {
         const uniqueGroups = new Set(groups.values());
         const result: Array<{ files: IndexedFile[], averageSimilarity: number }> = [];
         uniqueGroups.forEach(groupPaths => {
-            const groupFiles = Array.from(groupPaths).map(path => filesWithEmbeddings.find(f => f.path === path)!);
+            const groupFiles = Array.from(groupPaths).map(path => fileByPath.get(path)!).filter(Boolean);
             let totalSimilarity = 0; let count = 0;
             const paths = Array.from(groupPaths);
             for (let i = 0; i < paths.length; i++) {
@@ -417,7 +426,20 @@ export class VaultIndexer {
                 const content = await this.app.vault.adapter.read(this.indexPath);
                 this.index = JSON.parse(content);
                 if (this.index) {
-                    if (!this.index.embeddings) { this.index.embeddings = {}; }
+                    if (await this.app.vault.adapter.exists(this.embeddingsPath)) {
+                        try {
+                            const embContent = await this.app.vault.adapter.read(this.embeddingsPath);
+                            this.index.embeddings = JSON.parse(embContent) || {};
+                        } catch (embErr) {
+                            Logger.error('Vault Cortex AI: Failed to load embeddings cache:', embErr);
+                            this.index.embeddings = this.index.embeddings || {};
+                        }
+                    } else if (this.index.embeddings && Object.keys(this.index.embeddings).length > 0) {
+                        this.embeddingsDirty = true;
+                        await this._saveIndexInternal();
+                    } else {
+                        this.index.embeddings = {};
+                    }
                     this.index.files.forEach(file => { file.modified = new Date(file.modified); file.created = new Date(file.created); });
 
                     const initialCount = this.index.files.length;
@@ -440,10 +462,25 @@ export class VaultIndexer {
         }
     }
 
+    private scheduleSave(delayMs: number = 1500): void {
+        if (this.saveTimer) {
+            clearTimeout(this.saveTimer);
+        }
+        this.saveTimer = setTimeout(() => {
+            this.saveTimer = null;
+            this.saveIndex().catch(err => Logger.error('Vault Cortex AI: Debounced save failed:', err));
+        }, delayMs);
+    }
+
     private async _saveIndexInternal(): Promise<void> {
         if (!this.index) return;
         try {
-            await this.app.vault.adapter.write(this.indexPath, JSON.stringify(this.index));
+            const { embeddings, ...metadataOnly } = this.index;
+            await this.app.vault.adapter.write(this.indexPath, JSON.stringify(metadataOnly));
+            if (this.embeddingsDirty) {
+                await this.app.vault.adapter.write(this.embeddingsPath, JSON.stringify(embeddings || {}));
+                this.embeddingsDirty = false;
+            }
             this.pluginEvents.emit(VaultCortex.EVENT_INDEX_UPDATED);
         } catch (error) {
             Logger.error('Vault Cortex AI: Не удалось сохранить кэш индекса:', error);
@@ -452,6 +489,10 @@ export class VaultIndexer {
     }
 
     public async saveIndex(): Promise<void> {
+        if (this.saveTimer) {
+            clearTimeout(this.saveTimer);
+            this.saveTimer = null;
+        }
         const release = await this.lock.acquire();
         try {
             await this._saveIndexInternal();
