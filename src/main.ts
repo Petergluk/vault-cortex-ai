@@ -268,11 +268,11 @@ export default class VaultCortex extends Plugin {
             await this.saveData(settings);
         }
 
-        // Migration: fix invalid saved embeddingModel value
-        const invalidEmbeddingModels = ['text-embedding-004'];
+        // Migration: fix invalid/removed saved embeddingModel values
+        const invalidEmbeddingModels = ['text-embedding-004', 'gemini-embedding-exp-03-07'];
         if (invalidEmbeddingModels.includes(settings.embeddingModel)) {
-            settings.embeddingModel = 'gemini-embedding-001';
-            Logger.info('[VCAI] Migration: embeddingModel fixed to gemini-embedding-001');
+            settings.embeddingModel = 'gemini-embedding-2';
+            Logger.info('[VCAI] Migration: embeddingModel fixed to gemini-embedding-2');
         }
 
         if (savedData?.prompts) {

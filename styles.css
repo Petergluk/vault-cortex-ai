@@ -407,6 +407,19 @@
 
 .vcai-progress-text {
     font-family: var(--font-monospace);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.vcai-topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+}
+
+.vcai-stop-btn.is-hidden {
+    display: none !important;
 }
 
 .vcai-stats-container {

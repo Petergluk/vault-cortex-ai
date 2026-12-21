@@ -14,6 +14,7 @@
 import { App, Setting, Modal, Notice } from 'obsidian';
 import { VaultCortexSettingTab } from './settings-ui';
 import { PromptItem, DEFAULT_PROMPTS } from './defaults';
+import { GEMINI_MODEL_OPTIONS } from './settings';
 import { UXDialogs } from './utils/UXDialogs';
 
 export async function renderMagicOrganizeView(tab: VaultCortexSettingTab, containerEl: HTMLElement) {
@@ -95,14 +96,12 @@ class PromptEditModal extends Modal {
         const { contentEl } = this;
         contentEl.createEl('h2', { text: `Редактирование промпта: ${this.prompt.name}` });
 
-        new Setting(contentEl).setName('Модель по умолчанию').addDropdown(dd => dd
-            .addOption('gemini-3.1-pro-preview', 'Gemini 3.1 Pro')
-            .addOption('gemini-3-pro-preview', 'Gemini 3 Pro')
-            .addOption('gemini-3-flash-preview', 'Gemini 3 Flash')
-            .addOption('gemini-2.5-flash', 'Gemini 2.5 Flash')
-            .addOption('gemini-2.5-pro', 'Gemini 2.5 Pro')
-            .setValue(this.prompt.model || 'gemini-2.5-flash')
-            .onChange(v => this.prompt.model = v));
+        new Setting(contentEl).setName('Модель по умолчанию').addDropdown(dd => {
+            dd.addOption('', 'По роли (как в основных настройках)');
+            GEMINI_MODEL_OPTIONS.forEach(opt => dd.addOption(opt.id, opt.label));
+            dd.setValue(this.prompt.model || '')
+                .onChange(v => this.prompt.model = v);
+        });
 
         contentEl.createEl('h4', { text: 'System Prompt (Роль AI)' });
         new Setting(contentEl).setClass('vait-textarea-full-width').addTextArea(text => {

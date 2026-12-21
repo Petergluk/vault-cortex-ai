@@ -50,8 +50,9 @@ export class TextAnalyzerStrategy implements AIProcessingStrategy {
     }
 
     public buildPayload(batch: FileWithContent[]): any[] {
-        // TextAnalyzer can handle multiple files in a single batch
-        return batch.map(item => ({
+        // TextAnalyzer attaches a short file_id so matching never breaks if the model alters Russian paths
+        return batch.map((item, idx) => ({
+            file_id: `f${idx + 1}`,
             filename: item.file.path,
             content: item.content
         }));
@@ -67,11 +68,14 @@ export class TextAnalyzerStrategy implements AIProcessingStrategy {
         const projectsDesc = useDicts ? this.dataManager.getFormattedProjects() : 'Не использовать. Сгенерируй самостоятельно.';
         const qualityInstruction = this.dataManager.getQualityScaleCriteria();
 
-        prompt = prompt.replace(/{TEXT_CONTENT}/g, payloadJson);
-        prompt = prompt.replace(/{CONTENT_TYPES_DESC}/g, contentTypesDesc);
-        prompt = prompt.replace(/{STATUSES_DESC}/g, statusesDesc);
-        prompt = prompt.replace(/{PROJECTS_DESC}/g, projectsDesc);
-        prompt = prompt.replace(/{QUALITY_CRITERIA}/g, qualityInstruction);
+        prompt = prompt.replace(/{TEXT_CONTENT}/g, () => payloadJson);
+        prompt = prompt.replace(/{CONTENT_TYPES_DESC}/g, () => contentTypesDesc);
+        prompt = prompt.replace(/{STATUSES_DESC}/g, () => statusesDesc);
+        prompt = prompt.replace(/{PROJECTS_DESC}/g, () => projectsDesc);
+        prompt = prompt.replace(/{QUALITY_CRITERIA}/g, () => qualityInstruction);
+        if (!prompt.includes('file_id')) {
+            prompt += '\n\nВАЖНО: Для каждого объекта ОБЯЗАТЕЛЬНО верни точное поле "file_id" (например "f1", "f2") из входного массива, не изменяя его.';
+        }
 
         return prompt;
     }
@@ -99,6 +103,7 @@ export class CategorizerStrategy implements AIProcessingStrategy {
         if (!item) return [];
 
         return [{
+            file_id: 'f1',
             filename: item.file.path,
             summary: item.metadata?.summary || '',
             tags: this.indexer.normalizeTags(item.metadata?.tags) || [],

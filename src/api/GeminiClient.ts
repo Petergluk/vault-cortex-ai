@@ -3,10 +3,12 @@ import { Logger } from '../utils/logger';
 import { KeyManager } from '../KeyManager';
 import { VaultCortexSettings, GeminiModel, ApiKeyEntry } from '../settings';
 import { GoogleGenAI, GenerationConfig } from '@google/genai';
+import { sleep } from '../utils/helpers';
 
 export interface GeminiRetryOptions {
     maxRetries?: number;
     baseDelayMs?: number;
+    abortSignal?: AbortSignal;
     onRetry?: (attempt: number, maxRetries: number, delayMs: number, error: Error, isKeyError: boolean) => void;
 }
 
@@ -32,6 +34,13 @@ export class GeminiClient {
     ): Promise<{ responseText: string, logFilePath: string | null }> {
         const maxRetries = Math.max(1, retryOptions.maxRetries ?? 5);
         const baseDelayMs = retryOptions.baseDelayMs ?? 2000;
+        const externalSignal = retryOptions.abortSignal;
+
+        if (externalSignal?.aborted) {
+            const abortErr = new Error('Операция прервана пользователем.');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+        }
 
         let logFilePath: string | null = null;
         if (this.settings.debugModeEnabled) {
@@ -45,11 +54,24 @@ export class GeminiClient {
             if (!apiKeyEntry) throw new Error('Нет доступных или ВКЛЮЧЕННЫХ API ключей.');
 
             const controller = new AbortController();
+            const onExternalAbort = () => controller.abort();
+            if (externalSignal) {
+                if (externalSignal.aborted) {
+                    const abortErr = new Error('Операция прервана пользователем.');
+                    abortErr.name = 'AbortError';
+                    throw abortErr;
+                }
+                externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+            }
             const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
             try {
                 const ai = new GoogleGenAI({ apiKey: apiKeyEntry.key, dangerouslyAllowBrowser: true });
-                const finalConfig = { ...generationConfig, responseMimeType: "application/json", abortSignal: controller.signal };
+                const isElementalModel = modelName === 'gemini-helium' || modelName.startsWith('gemini-4-');
+                const { temperature, topP, ...baseConfig } = generationConfig;
+                const finalConfig = isElementalModel
+                    ? { ...baseConfig, responseMimeType: "application/json", abortSignal: controller.signal }
+                    : { ...generationConfig, responseMimeType: "application/json", abortSignal: controller.signal };
 
                 const response = await ai.models.generateContent({ model: modelName, contents: [{ role: "user", parts: [{ text: prompt }] }], config: finalConfig });
 
@@ -59,7 +81,7 @@ export class GeminiClient {
 
                 if (this.settings.debugModeEnabled && logFilePath) { await this._appendToLogFile(logFilePath, responseText); }
                 if (response.promptFeedback?.blockReason) throw new Error(`AI request blocked: ${response.promptFeedback.blockReason}`);
-                if (response.candidates?.[0]?.finishReason === 'MAX_TOKENS') throw new Error("Ответ от AI был обрезан из-за лимита токенов.");
+                if (response.candidates?.[0]?.finishReason === 'MAX_TOKENS') throw new Error("Ответ от AI был обрезан из лимита токенов.");
                 if (!responseText) throw new Error("Некорректный или пустой ответ от Gemini API.");
 
                 await this.keyManager.reportSuccess(apiKeyEntry.id);
@@ -67,6 +89,11 @@ export class GeminiClient {
 
             } catch (error) {
                 clearTimeout(timeoutId);
+                if (externalSignal?.aborted) {
+                    const abortErr = new Error('Операция прервана пользователем.');
+                    abortErr.name = 'AbortError';
+                    throw abortErr;
+                }
                 const err = error instanceof Error ? error : new Error(String(error));
                 const errorMessage = err.message || String(error);
 
@@ -91,7 +118,14 @@ export class GeminiClient {
                     : baseDelayMs * Math.pow(2, attempt - 1) + Math.random() * 1000;
 
                 retryOptions.onRetry?.(attempt, maxRetries, delayMs, lastError, isKeyError);
-                await new Promise(res => setTimeout(res, delayMs));
+                await sleep(delayMs, externalSignal);
+                if (externalSignal?.aborted) {
+                    const abortErr = new Error('Операция прервана пользователем.');
+                    abortErr.name = 'AbortError';
+                    throw abortErr;
+                }
+            } finally {
+                externalSignal?.removeEventListener('abort', onExternalAbort);
             }
         }
 

@@ -39,6 +39,8 @@ export class ProcessingDashboardView extends ItemView {
     private rateLimitTimer: HTMLElement;
     private rateLimitTimeout: ReturnType<typeof setTimeout> | null = null;
     private spinnerEl: HTMLElement;
+    private stopButton: HTMLButtonElement | null = null;
+    private onAbortHandler: (() => void) | null = null;
     private interactiveContainer: HTMLElement;
     public plugin: VaultCortex;
 
@@ -81,7 +83,18 @@ export class ProcessingDashboardView extends ItemView {
         this.progressBar.value = 0;
         this.progressText = progressWrapper.createDiv({ cls: 'vcai-progress-text', text: '0/0' });
 
-        const copyButton = topBar.createEl('button', { text: 'Копировать лог' });
+        const actionsGroup = topBar.createDiv('vcai-topbar-actions');
+        const stopButton = actionsGroup.createEl('button', { text: '⏹ Прервать', cls: 'vcai-stop-btn mod-warning is-hidden' });
+        stopButton.onClickEvent(() => {
+            if (this.onAbortHandler) {
+                stopButton.disabled = true;
+                stopButton.setText('Остановка...');
+                this.onAbortHandler();
+            }
+        });
+        this.stopButton = stopButton;
+
+        const copyButton = actionsGroup.createEl('button', { text: 'Копировать лог' });
         copyButton.onClickEvent(() => this.copyLogToClipboard());
 
         this.statsContainer = this.container.createDiv({ cls: 'vcai-stats-container' });
@@ -105,12 +118,27 @@ export class ProcessingDashboardView extends ItemView {
         if (this.titleEl) this.titleEl.setText(title);
     }
 
+    setAbortHandler(handler: (() => void) | null) {
+        this.onAbortHandler = handler;
+    }
+
     setProcessing(isProcessing: boolean) {
         if (this.spinnerEl) {
             if (isProcessing) {
                 this.spinnerEl.removeClass('is-hidden');
             } else {
                 this.spinnerEl.addClass('is-hidden');
+            }
+        }
+        if (this.stopButton) {
+            if (isProcessing) {
+                this.stopButton.disabled = false;
+                this.stopButton.setText('⏹ Прервать');
+                this.stopButton.removeClass('is-hidden');
+            } else {
+                this.stopButton.disabled = false;
+                this.stopButton.setText('⏹ Прервать');
+                this.stopButton.addClass('is-hidden');
             }
         }
     }

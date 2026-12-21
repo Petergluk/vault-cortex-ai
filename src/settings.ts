@@ -15,10 +15,56 @@ import { DEFAULT_PROMPTS, DEFAULT_CONTENT_TYPES, DEFAULT_STATUSES, DEFAULT_PROJE
 import { DictionaryItem, PromptItem } from './defaults';
 import { SortField } from './browser/types';
 
-export type GeminiModel = 'gemini-3.1-pro-preview' | 'gemini-3-pro-preview' | 'gemini-3-flash-preview' | 'gemini-2.5-pro' | 'gemini-2.5-flash' | 'gemini-2.5-flash-latest' | 'gemini-2.5-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-flash-lite-preview';
-export type EmbeddingModel = 'gemini-embedding-001' | 'gemini-embedding-exp-03-07';
+export type GeminiModel =
+    | 'gemini-helium'
+    | 'gemini-3.5-flash-lite'
+    | 'gemini-4-hydrogen'
+    | 'gemini-4-neon'
+    | 'gemini-4-argon'
+    | 'gemini-4-carbon'
+    | 'gemini-3.1-pro-preview'
+    | 'gemini-3-pro-preview'
+    | 'gemini-3-flash-preview'
+    | 'gemini-2.5-pro'
+    | 'gemini-2.5-flash'
+    | 'gemini-2.5-flash-latest'
+    | 'gemini-2.5-flash-preview'
+    | 'gemini-2.5-flash-lite'
+    | 'gemini-2.5-flash-lite-preview';
+
+export type EmbeddingModel = 'gemini-embedding-2' | 'gemini-embedding-001';
+
+export interface ModelOption<T extends string = string> {
+    id: T;
+    label: string;
+}
+
+export const GEMINI_MODEL_OPTIONS: ModelOption<GeminiModel>[] = [
+    { id: 'gemini-helium', label: 'Gemini Helium (Рекомендуется · $1.50/$7.50 · Free)' },
+    { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Эконом · $0.30/$2.50 · Free)' },
+    { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen ($1.50/$7.50 · Free)' },
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Сложный синтез · $3/$15 · Paid)' },
+    { id: 'gemini-4-argon', label: 'Gemini 4 Argon (Paid)' },
+    { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Глубокий анализ · Paid)' },
+    { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro (Legacy)' },
+    { id: 'gemini-3-pro-preview', label: 'Gemini 3 Pro (Legacy)' },
+    { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash (Legacy)' },
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Legacy)' },
+    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Legacy)' },
+];
+
+export const EMBEDDING_MODEL_OPTIONS: ModelOption<EmbeddingModel>[] = [
+    { id: 'gemini-embedding-2', label: 'gemini-embedding-2 (Рекомендуется · мультимодальная)' },
+    { id: 'gemini-embedding-001', label: 'gemini-embedding-001 (Legacy text-only)' },
+];
 
 export const GEMINI_RATE_LIMITS: Record<GeminiModel, number> = {
+    'gemini-helium': 10,
+    'gemini-3.5-flash-lite': 15,
+    'gemini-4-hydrogen': 10,
+    'gemini-4-neon': 5,
+    'gemini-4-argon': 5,
+    'gemini-4-carbon': 5,
     'gemini-3.1-pro-preview': 2,
     'gemini-3-pro-preview': 2,
     'gemini-3-flash-preview': 10,
@@ -121,9 +167,9 @@ export const DEFAULT_SETTINGS: VaultCortexSettings = {
     useTaxonomyInAnalysis: true,
     analyzeSubfolders: true,
     autoOrganize: false,
-    requestsPerMinute: GEMINI_RATE_LIMITS['gemini-2.5-flash'],
-    modelRoles: { enrichment: 'gemini-2.5-flash', synthesis: 'gemini-2.5-pro' },
-    embeddingModel: 'gemini-embedding-001',
+    requestsPerMinute: GEMINI_RATE_LIMITS['gemini-helium'],
+    modelRoles: { enrichment: 'gemini-helium', synthesis: 'gemini-helium' },
+    embeddingModel: 'gemini-embedding-2',
     enrichmentGenerationConfig: { temperature: 0.5, topP: 0.95, maxOutputTokens: 8192 },
     synthesisGenerationConfig: { temperature: 0.7, topP: 0.9, maxOutputTokens: 8192 },
     browserNotesPerPage: 50,

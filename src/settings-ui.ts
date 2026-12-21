@@ -13,7 +13,7 @@
 
 import { App, PluginSettingTab, Setting, Notice, SliderComponent, Modal, ButtonComponent } from 'obsidian';
 import VaultCortex from './main';
-import { GeminiModel, GEMINI_RATE_LIMITS, EmbeddingModel, ApiKeyEntry } from './settings';
+import { GeminiModel, GEMINI_RATE_LIMITS, GEMINI_MODEL_OPTIONS, EMBEDDING_MODEL_OPTIONS, EmbeddingModel, ApiKeyEntry } from './settings';
 import { renderTaxonomyView, renderRubricatorView } from './settings-editors';
 import { renderMagicOrganizeView, renderPromptsView } from './settings-views';
 
@@ -77,29 +77,24 @@ export class VaultCortexSettingTab extends PluginSettingTab {
                 });
             });
 
-new Setting(containerEl).setName('Модель для анализа (Enrichment)').addDropdown(dd => dd
-.addOption('gemini-3.1-pro-preview', 'Gemini 3.1 Pro (New)')
-.addOption('gemini-3-pro-preview', 'Gemini 3 Pro (New)')
-.addOption('gemini-3-flash-preview', 'Gemini 3 Flash (New)')
-.addOption('gemini-2.5-flash', 'Gemini 2.5 Flash').addOption('gemini-2.5-pro', 'Gemini 2.5 Pro')
-.setValue(this.plugin.settings.modelRoles.enrichment)
-.onChange(async (value: GeminiModel) => {
-  this.plugin.settings.modelRoles.enrichment = value;
-  const newRpm = GEMINI_RATE_LIMITS[value] || 10;
-  this.plugin.settings.requestsPerMinute = newRpm;
-  await this.plugin.saveSettings();
-}));
+new Setting(containerEl).setName('Модель для анализа (Enrichment)').addDropdown(dd => {
+    GEMINI_MODEL_OPTIONS.forEach(opt => dd.addOption(opt.id, opt.label));
+    dd.setValue(this.plugin.settings.modelRoles.enrichment)
+        .onChange(async (value: GeminiModel) => {
+            this.plugin.settings.modelRoles.enrichment = value;
+            this.plugin.settings.requestsPerMinute = GEMINI_RATE_LIMITS[value] || 10;
+            await this.plugin.saveSettings();
+        });
+});
 
-new Setting(containerEl).setName('Модель для синтеза (Synthesis)').addDropdown(dd => dd
-.addOption('gemini-3.1-pro-preview', 'Gemini 3.1 Pro (New)')
-.addOption('gemini-3-pro-preview', 'Gemini 3 Pro (New)')
-.addOption('gemini-3-flash-preview', 'Gemini 3 Flash (New)')
-.addOption('gemini-2.5-flash', 'Gemini 2.5 Flash').addOption('gemini-2.5-pro', 'Gemini 2.5 Pro')
-.setValue(this.plugin.settings.modelRoles.synthesis)
-.onChange(async (value: GeminiModel) => {
-  this.plugin.settings.modelRoles.synthesis = value;
-  await this.plugin.saveSettings();
-}));
+new Setting(containerEl).setName('Модель для синтеза (Synthesis)').addDropdown(dd => {
+    GEMINI_MODEL_OPTIONS.forEach(opt => dd.addOption(opt.id, opt.label));
+    dd.setValue(this.plugin.settings.modelRoles.synthesis)
+        .onChange(async (value: GeminiModel) => {
+            this.plugin.settings.modelRoles.synthesis = value;
+            await this.plugin.saveSettings();
+        });
+});
 
         new Setting(containerEl)
             .setName('✨ Автоматический Порядок (Auto-Pilot)')
@@ -125,15 +120,15 @@ new Setting(containerEl).setName('Модель для синтеза (Synthesis)
 
         new Setting(advancedDetails).setName('Макс. токенов ответа (синтез)').addText(text => text.setValue(String(this.plugin.settings.synthesisGenerationConfig.maxOutputTokens))
             .onChange(async (value) => { this.plugin.settings.synthesisGenerationConfig.maxOutputTokens = Number(value) || 8192; await this.plugin.saveSettings(); }));
-        new Setting(advancedDetails).setName('Температура (синтез)').setDesc('Рекомендуется 1.0 для моделей Gemini 3.0+').addSlider(slider => slider.setLimits(0, 2, 0.1).setValue(this.plugin.settings.synthesisGenerationConfig.temperature ?? 0.7).setDynamicTooltip()
+        new Setting(advancedDetails).setName('Температура (синтез)').setDesc('Для Gemini Helium / Gemini 4 параметры temperature и topP автоматически пропускаются.').addSlider(slider => slider.setLimits(0, 2, 0.1).setValue(this.plugin.settings.synthesisGenerationConfig.temperature ?? 0.7).setDynamicTooltip()
             .onChange(async (value) => { this.plugin.settings.synthesisGenerationConfig.temperature = value; await this.plugin.saveSettings(); }));
         new Setting(advancedDetails).setName('Top P (синтез)').addSlider(slider => slider.setLimits(0, 1, 0.05).setValue(this.plugin.settings.synthesisGenerationConfig.topP ?? 0.95).setDynamicTooltip()
             .onChange(async (value) => { this.plugin.settings.synthesisGenerationConfig.topP = value; await this.plugin.saveSettings(); }));
-        new Setting(advancedDetails).setName('Модель для эмбеддингов (Sense_ID)').addDropdown(dd => dd
-            .addOption('gemini-embedding-001', 'gemini-embedding-001 (Рекомендуется)')
-            .addOption('gemini-embedding-exp-03-07', 'gemini-embedding-exp-03-07 (Экспериментальная)')
-            .setValue(this.plugin.settings.embeddingModel)
-            .onChange(async (value: EmbeddingModel) => { this.plugin.settings.embeddingModel = value; await this.plugin.saveSettings(); }));
+        new Setting(advancedDetails).setName('Модель для эмбеддингов (Sense_ID)').setDesc('При смене модели эмбеддингов пересчитайте Sense_ID, чтобы векторы были в одном пространстве.').addDropdown(dd => {
+            EMBEDDING_MODEL_OPTIONS.forEach(opt => dd.addOption(opt.id, opt.label));
+            dd.setValue(this.plugin.settings.embeddingModel)
+                .onChange(async (value: EmbeddingModel) => { this.plugin.settings.embeddingModel = value; await this.plugin.saveSettings(); });
+        });
 
         advancedDetails.createEl('h4', { text: 'Обработка' });
         new Setting(advancedDetails).setName('Макс. размер пакета (символы)').addText(text => text.setValue(String(this.plugin.settings.maxBatchSizeInChars)).onChange(async (value) => { this.plugin.settings.maxBatchSizeInChars = Number(value) || 180000; await this.plugin.saveSettings(); }));

@@ -11,7 +11,8 @@ const TagsSchema = z.union([
 ]).optional();
 
 export const AIProcessingResultSchema = z.object({
-    filename: z.string().min(1, 'filename is required'),
+    file_id: z.string().nullish(),
+    filename: z.string().nullish(),
     suggested_path: z.string().nullish(),
     tags: TagsSchema,
     content_type: z.string().nullish(),
@@ -23,7 +24,29 @@ export const AIProcessingResultSchema = z.object({
     }),
     summary: z.string().nullish(),
     sense_id: z.string().nullish(),
-}).passthrough();
+}).passthrough().refine(
+    (data) => Boolean((data.file_id && data.file_id.trim()) || (data.filename && data.filename.trim())),
+    { message: 'Either file_id or filename is required' }
+);
+
+/**
+ * Normalizes a file path or basename for resilient matching when LLMs mutate digits (like "00"),
+ * Unicode dashes, quotes, or whitespace in echoed Russian filenames.
+ */
+export function normalizePathForMatch(value: string, stripDigits: boolean = false): string {
+    let normalized = value
+        .normalize('NFC')
+        .toLowerCase()
+        .replace(/\.md$/i, '')
+        .replace(/[\u2010-\u2015]/g, '-')
+        .replace(/['"`«»]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (stripDigits) {
+        normalized = normalized.replace(/\d+/g, '').replace(/\s+/g, ' ').trim();
+    }
+    return normalized;
+}
 
 export type AIProcessingResult = z.infer<typeof AIProcessingResultSchema>;
 

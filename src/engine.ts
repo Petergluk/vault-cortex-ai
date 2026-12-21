@@ -22,7 +22,7 @@ import { DataManager } from './DataManager';
 import { ProcessingDashboardView, DashboardStats } from './dashboard';
 import { AIProcessingStrategy, FileWithContent, TextAnalyzerStrategy, CategorizerStrategy } from './AI/strategies';
 import { KeyManager } from './KeyManager';
-import { AIProcessingResult, parseBatchResponse as sharedParseBatchResponse } from './AI/responseParser';
+import { AIProcessingResult, parseBatchResponse as sharedParseBatchResponse, normalizePathForMatch } from './AI/responseParser';
 
 // Response schema and balanced-brace parser moved to ./AI/responseParser.ts
 
@@ -44,6 +44,10 @@ export class AIEnrichmentEngine {
         this.keyManager = keyManager;
         this.openDashboard = openDashboard;
         this.client = new GeminiClient(app, keyManager, settings);
+    }
+
+    public abortCurrentOperation(): void {
+        this.abortController?.abort();
     }
 
     public async analyzeFiles(files: TFile[], forceReprocess: boolean = false): Promise<{ successCount: number; skippedCount: number }> {
@@ -75,9 +79,12 @@ export class AIEnrichmentEngine {
 
         dashboard.clear();
         dashboard.setTitle(operationName);
+        dashboard.setAbortHandler(() => this.abortCurrentOperation());
+        dashboard.setProcessing(true);
 
         let processedCount = 0;
         let totalSkipped = 0;
+        let wasAborted = false;
 
         try {
             const { filesToProcess, skippedCount } = this._filterFiles(files, strategy.promptTemplate.id, forceReprocess);
@@ -94,22 +101,32 @@ export class AIEnrichmentEngine {
             dashboard.addLogMessage(`Начинаю операцию для ${filesToProcess.length} файлов. Пропущено: ${skippedCount}. Модель: ${modelToUse}`);
 
             this.updateDashboardStats(dashboard, totalFiles, 0, skippedCount);
+            dashboard.updateProgress(0, filesToProcess.length);
 
             const batches = await this._batchFiles(filesToProcess, maxBatchSizeOverride);
             const config = this.settings.enrichmentGenerationConfig;
 
             for (let i = 0; i < batches.length; i++) {
                 if (this.abortController?.signal.aborted) {
-                    dashboard.addLogMessage('Обработка прервана пользователем.', true); break;
+                    wasAborted = true;
+                    break;
                 }
 
                 dashboard.addLogMessage(`Обработка пакета ${i + 1} из ${batches.length} (${batches[i].length} файлов)...`);
 
                 try {
                     const results = await this._processBatchWithRetries(batches[i], strategy, modelToUse, config, dashboard);
+                    if (this.abortController?.signal.aborted) {
+                        wasAborted = true;
+                        break;
+                    }
                     const appliedCount = await this._applyResultsToFiles(results, batches[i], modelToUse, dashboard);
                     processedCount += appliedCount;
                 } catch (batchError) {
+                    if (this.abortController?.signal.aborted || (batchError as Error)?.name === 'AbortError') {
+                        wasAborted = true;
+                        break;
+                    }
                     const errorMessage = `Ошибка обработки пакета ${i + 1}: ${(batchError as Error).message}`;
                     dashboard.addLogMessage(errorMessage, true);
                 }
@@ -117,12 +134,23 @@ export class AIEnrichmentEngine {
                 this.updateDashboardStats(dashboard, totalFiles, processedCount, skippedCount);
                 dashboard.updateProgress(processedCount, filesToProcess.length);
 
-                const delay = (60 * 1000) / this.settings.requestsPerMinute;
-                await this.sleep(delay);
+                if (i < batches.length - 1) {
+                    const delay = (60 * 1000) / Math.max(1, this.settings.requestsPerMinute);
+                    await this.sleep(delay, this.abortController?.signal);
+                    if (this.abortController?.signal.aborted) {
+                        wasAborted = true;
+                        break;
+                    }
+                }
             }
 
-            dashboard.addLogMessage(`✅ Обработка успешно завершена. Изменено файлов: ${processedCount} из ${filesToProcess.length}.`);
-            new Notice(`${operationName} завершен(а). Исправлено файлов: ${processedCount}.`);
+            if (wasAborted) {
+                dashboard.addLogMessage(`⏹ Операция прервана пользователем. Обработано: ${processedCount} из ${filesToProcess.length}.`, true);
+                new Notice(`${operationName} прерван(а). Обработано файлов: ${processedCount}.`);
+            } else {
+                dashboard.addLogMessage(`✅ Обработка успешно завершена. Изменено файлов: ${processedCount} из ${filesToProcess.length}.`);
+                new Notice(`${operationName} завершен(а). Исправлено файлов: ${processedCount}.`);
+            }
 
         } catch (error) {
             const errorMessage = `Критическая ошибка (${operationName}): ${(error as Error).message}`;
@@ -130,6 +158,9 @@ export class AIEnrichmentEngine {
             new Notice(errorMessage);
             Logger.error(errorMessage, error);
         } finally {
+            dashboard.hideRateLimitBanner();
+            dashboard.setProcessing(false);
+            dashboard.setAbortHandler(null);
             this.abortController = null;
         }
         return { successCount: processedCount, skippedCount: totalSkipped };
@@ -152,6 +183,7 @@ export class AIEnrichmentEngine {
                 {
                     maxRetries: maxAttempts,
                     baseDelayMs: 2000,
+                    abortSignal: this.abortController?.signal,
                     onRetry: (attempt, maxRetries, delayMs, _error, isKeyError) => {
                         if (isKeyError) {
                             dashboard.addLogMessage(`Ошибка квоты/ключа. Повторная попытка ${attempt}/${maxRetries} с другим ключом...`, true);
@@ -174,6 +206,9 @@ export class AIEnrichmentEngine {
 
             return this.parseBatchResponse(responseText);
         } catch (error) {
+            if (this.abortController?.signal.aborted || (error as Error)?.name === 'AbortError') {
+                throw error;
+            }
             const errorMessage = (error as Error).message || String(error);
             dashboard.addLogMessage(`Критическая ошибка API: ${errorMessage}`, true);
             throw error;
@@ -182,35 +217,85 @@ export class AIEnrichmentEngine {
 
     private async _applyResultsToFiles(results: AIProcessingResult[], batch: FileWithContent[], modelUsed: GeminiModel, dashboard: ProcessingDashboardView): Promise<number> {
         const batchFileMap = new Map<string, TFile>(batch.map(item => [item.file.path, item.file as TFile]));
+        const batchIdMap = new Map<string, TFile>(batch.map((item, idx) => [`f${idx + 1}`, item.file as TFile]));
         let appliedCount = 0;
 
         for (const result of results) {
-            if (!result.filename) continue;
+            const label = result.filename || result.file_id || '(без имени)';
+            let file: TFile | undefined;
 
-            let file = batchFileMap.get(result.filename);
+            // 1. Exact file_id match (immune to LLM mutating Russian paths or digits like "00")
+            if (result.file_id) {
+                const byId = batchIdMap.get(result.file_id.trim());
+                if (byId && batchFileMap.has(byId.path)) {
+                    file = byId;
+                }
+            }
 
-            // Fuzzy Match Fallback
-            if (!file && batchFileMap.size > 0) {
-                const resultBasename = result.filename.split('/').pop()?.replace('.md', '');
+            // 2. Exact full path match
+            if (!file && result.filename) {
+                file = batchFileMap.get(result.filename);
+            }
+
+            // 3. Exact basename match
+            if (!file && result.filename && batchFileMap.size > 0) {
+                const resultBasename = result.filename.split('/').pop()?.replace(/\.md$/i, '');
                 for (const tfile of batchFileMap.values()) {
                     if (tfile.basename === resultBasename) {
                         file = tfile;
-                        dashboard.addLogMessage(`⚠️ Неточное совпадение имени: ${result.filename} -> ${file.path}`);
+                        dashboard.addLogMessage(`⚠️ Неточное совпадение имени: ${label} -> ${file.path}`);
                         break;
                     }
                 }
             }
 
+            // 4. Normalized path / digit-stripped match (handles models stripping "00", dashes, extra spaces)
+            if (!file && result.filename && batchFileMap.size > 0) {
+                const normPath = normalizePathForMatch(result.filename, false);
+                const normBase = normalizePathForMatch(result.filename.split('/').pop() || result.filename, false);
+                const strippedBase = normalizePathForMatch(result.filename.split('/').pop() || result.filename, true);
+
+                for (const tfile of batchFileMap.values()) {
+                    if (
+                        normalizePathForMatch(tfile.path, false) === normPath ||
+                        normalizePathForMatch(tfile.basename, false) === normBase
+                    ) {
+                        file = tfile;
+                        dashboard.addLogMessage(`⚠️ Нормализованное совпадение: ${label} -> ${file.path}`);
+                        break;
+                    }
+                }
+
+                if (!file && strippedBase.length >= 6) {
+                    const digitMatches = Array.from(batchFileMap.values()).filter(
+                        tfile => normalizePathForMatch(tfile.basename, true) === strippedBase
+                    );
+                    if (digitMatches.length === 1) {
+                        file = digitMatches[0];
+                        dashboard.addLogMessage(`⚠️ Совпадение без цифр: ${label} -> ${file.path}`);
+                    }
+                }
+            }
+
+            // 5. Single-file batch fallback
+            if (!file && batch.length === 1 && results.length === 1 && batchFileMap.size === 1) {
+                file = batchFileMap.values().next().value;
+                if (file) {
+                    dashboard.addLogMessage(`⚠️ Сопоставлено с единственным файлом пакета: ${label} -> ${file.path}`);
+                }
+            }
+
             if (file) {
+                if (this.abortController?.signal.aborted) break;
                 await this.updateFile(file, result, modelUsed);
                 batchFileMap.delete(file.path);
                 appliedCount++;
             } else {
-                dashboard.addLogMessage(`❌ AI вернул результат для неизвестного файла: ${result.filename}`, true);
+                dashboard.addLogMessage(`❌ AI вернул результат для неизвестного файла: ${label}`, true);
             }
         }
 
-        if (batchFileMap.size > 0) {
+        if (batchFileMap.size > 0 && !this.abortController?.signal.aborted) {
             for (const remainingPath of batchFileMap.keys()) {
                 dashboard.addLogMessage(`❌ AI не вернул результат для файла: ${remainingPath}`, true);
             }
@@ -288,7 +373,7 @@ export class AIEnrichmentEngine {
 
     private async updateFile(file: TFile, result: AIProcessingResult, modelUsed: string): Promise<void> {
         try {
-            const { filename, ...dataFromApi } = result;
+            const { filename, file_id, ...dataFromApi } = result;
             const newTags = this.indexer.normalizeTags(dataFromApi.tags) || [];
 
             // Strip nulls to satisfy Partial<FileMetadata> which expects undefined
@@ -316,7 +401,7 @@ export class AIEnrichmentEngine {
                 const mergedTags = new Set([...existingTags, ...aiTags]);
                 if (mergedTags.size > 0) fm.tags = Array.from(mergedTags); else delete fm.tags;
                 const { tags: _ignoredTags, ...restData } = dataToSave;
-                delete fm.filename; delete fm.sense_id_plain; delete fm.embedding;
+                delete fm.filename; delete fm.file_id; delete fm.sense_id_plain; delete fm.embedding;
                 Object.assign(fm, restData);
                 fm.processed_date = new Date().toISOString().slice(0, 10);
                 fm.ai_model = modelUsed;
@@ -354,5 +439,5 @@ export class AIEnrichmentEngine {
     }
 
     public calculateHash(content: string): string { return calculateHash(content); }
-    private sleep(ms: number): Promise<void> { return sleep(ms); }
+    private sleep(ms: number, signal?: AbortSignal): Promise<void> { return sleep(ms, signal); }
 }
