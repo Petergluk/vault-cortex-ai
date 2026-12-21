@@ -1,5 +1,5 @@
 import { App, Notice, stringifyYaml } from 'obsidian';
-import { Logger } from '../utils/logger';
+import { Logger, formatLocalFileTimestamp, formatLogArg } from '../utils/logger';
 import { KeyManager } from '../KeyManager';
 import { VaultCortexSettings, GeminiModel, ApiKeyEntry } from '../settings';
 import { GoogleGenAI, GenerationConfig } from '@google/genai';
@@ -42,9 +42,13 @@ export class GeminiClient {
             throw abortErr;
         }
 
+        const isElementalModel = modelName === 'gemini-helium' || modelName.startsWith('gemini-4-');
+        const { temperature: _ignoredTemp, topP: _ignoredTopP, ...baseGenerationConfig } = generationConfig;
+        const effectiveConfig = isElementalModel ? baseGenerationConfig : generationConfig;
+
         let logFilePath: string | null = null;
         if (this.settings.debugModeEnabled) {
-            logFilePath = await this._logDebugData(prompt, "Pending...", modelName, batchFilePaths, promptId, generationConfig);
+            logFilePath = await this._logDebugData(prompt, "Pending...", modelName, batchFilePaths, promptId, effectiveConfig as GenerationConfig);
         }
 
         let lastError: Error | null = null;
@@ -67,11 +71,7 @@ export class GeminiClient {
 
             try {
                 const ai = new GoogleGenAI({ apiKey: apiKeyEntry.key, dangerouslyAllowBrowser: true });
-                const isElementalModel = modelName === 'gemini-helium' || modelName.startsWith('gemini-4-');
-                const { temperature, topP, ...baseConfig } = generationConfig;
-                const finalConfig = isElementalModel
-                    ? { ...baseConfig, responseMimeType: "application/json", abortSignal: controller.signal }
-                    : { ...generationConfig, responseMimeType: "application/json", abortSignal: controller.signal };
+                const finalConfig = { ...effectiveConfig, responseMimeType: "application/json", abortSignal: controller.signal };
 
                 const response = await ai.models.generateContent({ model: modelName, contents: [{ role: "user", parts: [{ text: prompt }] }], config: finalConfig });
 
@@ -106,7 +106,7 @@ export class GeminiClient {
                 }
 
                 lastError = new Error(`Ошибка Gemini API: ${errorMessage}`);
-                Logger.error(`Ошибка Gemini API (попытка ${attempt}/${maxRetries}):`, error);
+                Logger.error(`Ошибка Gemini API (попытка ${attempt}/${maxRetries}, ключ "${apiKeyEntry.name}"): ${formatLogArg(error)}`);
 
                 if (isNonRetriable || attempt >= maxRetries) {
                     throw lastError;
@@ -193,7 +193,7 @@ export class GeminiClient {
         const logFolderName = '_VCAI_Debug_Logs';
         try {
             if (!await this.app.vault.adapter.exists(logFolderName)) await this.app.vault.createFolder(logFolderName);
-            const timestamp = new Date().toISOString().slice(0, 19).replace('T', '_').replace(/:/g, '-');
+            const timestamp = formatLocalFileTimestamp(new Date());
             const randomChunk = Math.random().toString(36).slice(2, 6);
             const fileName = `${promptId}_${timestamp}_${randomChunk}__${batchFilePaths.length}-files.md`;
             const filePath = `${logFolderName}/${fileName}`;

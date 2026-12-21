@@ -1,11 +1,47 @@
-import { App, Notice } from 'obsidian';
+import { App } from 'obsidian';
+
+function pad2(n: number): string {
+    return String(n).padStart(2, '0');
+}
+
+export function formatLocalDate(date: Date = new Date()): string {
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+export function formatLocalTime(date: Date = new Date(), separator: string = ':'): string {
+    return `${pad2(date.getHours())}${separator}${pad2(date.getMinutes())}${separator}${pad2(date.getSeconds())}`;
+}
+
+export function formatLocalFileTimestamp(date: Date = new Date()): string {
+    return `${formatLocalDate(date)}_${formatLocalTime(date, '-')}`;
+}
+
+export function formatLogArg(arg: unknown): string {
+    if (arg instanceof Error) {
+        const extra = arg as Error & { status?: number | string; code?: number | string };
+        const details: Record<string, unknown> = {
+            name: arg.name,
+            message: arg.message || '(empty error message)',
+        };
+        if (extra.status !== undefined) details.status = extra.status;
+        if (extra.code !== undefined) details.code = extra.code;
+        return JSON.stringify(details);
+    }
+    if (typeof arg === 'object' && arg !== null) {
+        try {
+            return JSON.stringify(arg);
+        } catch {
+            return String(arg);
+        }
+    }
+    return String(arg);
+}
 
 export class Logger {
     private static app: App | null = null;
     private static debugModeEnabled = false;
     private static consoleLogFilePath: string | null = null;
 
-    // Initialize the logger with Obsidian App distance
     public static initialize(app: App, debugEnabled: boolean) {
         this.app = app;
         this.debugModeEnabled = debugEnabled;
@@ -29,9 +65,9 @@ export class Logger {
             if (!await this.app.vault.adapter.exists(logFolder)) {
                 await this.app.vault.createFolder(logFolder);
             }
-            const dateStr = new Date().toISOString().split('T')[0];
-            const timeStr = new Date().toISOString().split('T')[1].replace(/:/g, '-').split('.')[0];
-            this.consoleLogFilePath = `${logFolder}/vcai_console_${dateStr}_${timeStr}.md`;
+            const now = new Date();
+            const dateStr = formatLocalDate(now);
+            this.consoleLogFilePath = `${logFolder}/vcai_console_${formatLocalFileTimestamp(now)}.md`;
 
             await this.app.vault.create(this.consoleLogFilePath, `# VCAI Console Log: ${dateStr}\n\n`);
             this.log('[Logger]', `Started writing logs to ${this.consoleLogFilePath}`);
@@ -44,8 +80,8 @@ export class Logger {
         if (!this.app || !this.consoleLogFilePath || !this.debugModeEnabled) return;
 
         try {
-            const timestamp = new Date().toISOString().split('T')[1].slice(0, 8);
-            const message = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ');
+            const timestamp = formatLocalTime(new Date(), ':');
+            const message = args.map(formatLogArg).join(' ');
             const logEntry = `\`[${timestamp}] [${level}]\` ${message}\n`;
 
             await this.app.vault.adapter.append(this.consoleLogFilePath, logEntry);
@@ -84,7 +120,7 @@ export class Logger {
             let deleted = 0;
 
             for (const file of files.files) {
-                if (file.includes('vcai_console_') || file.includes('__')) { // covers both console logs and request logs
+                if (file.includes('vcai_console_') || file.includes('__')) {
                     const stat = await this.app.vault.adapter.stat(file);
                     if (stat && stat.mtime < thresholdTime) {
                         await this.app.vault.adapter.remove(file);

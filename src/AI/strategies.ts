@@ -68,12 +68,14 @@ export class TextAnalyzerStrategy implements AIProcessingStrategy {
         const projectsDesc = useDicts ? this.dataManager.getFormattedProjects() : 'Не использовать. Сгенерируй самостоятельно.';
         const qualityInstruction = this.dataManager.getQualityScaleCriteria();
 
+        // Check the template BEFORE substituting payloadJson (which already contains "file_id").
+        const templateMentionsFileId = prompt.includes('file_id');
         prompt = prompt.replace(/{TEXT_CONTENT}/g, () => payloadJson);
         prompt = prompt.replace(/{CONTENT_TYPES_DESC}/g, () => contentTypesDesc);
         prompt = prompt.replace(/{STATUSES_DESC}/g, () => statusesDesc);
         prompt = prompt.replace(/{PROJECTS_DESC}/g, () => projectsDesc);
         prompt = prompt.replace(/{QUALITY_CRITERIA}/g, () => qualityInstruction);
-        if (!prompt.includes('file_id')) {
+        if (!templateMentionsFileId) {
             prompt += '\n\nВАЖНО: Для каждого объекта ОБЯЗАТЕЛЬНО верни точное поле "file_id" (например "f1", "f2") из входного массива, не изменяя его.';
         }
 

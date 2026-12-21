@@ -218,7 +218,7 @@ export default class VaultCortex extends Plugin {
     async findSimilarToCurrentFile() {
         const activeFile = this.app.workspace.getActiveFile(); if (!activeFile) { new Notice('Нет активного файла.'); return; }
         const cache = this.app.metadataCache.getFileCache(activeFile);
-        const rawSenseId = cache?.frontmatter?.sense_id;
+        const rawSenseId = cache?.frontmatter?.sense_id || cache?.frontmatter?.Sense_ID;
         if (!rawSenseId) { new Notice('У этого файла нет смыслового отпечатка (sense_id). Сначала проанализируйте его.'); return; }
         const plainSenseId = this.services.indexer.extractPlainSenseId(rawSenseId);
         if (!plainSenseId) { new Notice('Не удалось извлечь sense_id из метаданных.'); return; }

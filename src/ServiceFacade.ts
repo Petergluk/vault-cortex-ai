@@ -22,6 +22,7 @@ import { FilePatcher, PatchableField } from './FilePatcher';
 import VaultCortex from './main';
 import { ClusteringService } from './ClusteringService';
 import { UXDialogs } from './utils/UXDialogs';
+import { planEmojiFilenameCleanup } from './utils/filenameCleaner';
 
 export class ServiceFacade {
     private app: App;
@@ -343,10 +344,13 @@ export class ServiceFacade {
                 const embeddingVector = await this.engine.getSemanticEmbedding(content);
                 if (embeddingVector) {
                     const plainSenseId = `sid-${this.engine.calculateHash(content)}`;
+                    const formattedSenseId = `[🔍 ${plainSenseId}](obsidian://vault-cortex-ai?action=similar&sense_id=${plainSenseId})`;
                     await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
-                        frontmatter.Sense_ID = `[🔍 ${plainSenseId}](obsidian://vault-cortex-ai?action=similar&sense_id=${plainSenseId})`;
-                        frontmatter.sense_id_plain = plainSenseId;
+                        frontmatter.sense_id = formattedSenseId;
+                        delete frontmatter.Sense_ID;
+                        delete frontmatter.sense_id_plain;
                     });
+                    await this.indexer.updateFileIndexAfterAI(file, embeddingVector, { sense_id: formattedSenseId });
                     processedCount++;
                     dashboard.addLogMessage(`Сгенерирован вектор: ${file.path}`);
 
@@ -466,5 +470,62 @@ export class ServiceFacade {
     }
     public async applyTagMerges(): Promise<void> {
         await this.metaAnalysisService.applyTagMerges();
+    }
+
+    public async cleanFilenamesInVault(): Promise<void> {
+        const files = this.app.vault.getMarkdownFiles();
+        const fileMap = new Map<string, TFile>(files.map(f => [f.path, f]));
+        const plan = planEmojiFilenameCleanup(files.map(f => f.path), this.settings.excludeFolders || []);
+
+        if (plan.length === 0) {
+            new Notice('Файлов с эмодзи или битыми символами в именах не найдено.');
+            return;
+        }
+
+        const collisions = plan.filter(item => item.hadCollision).length;
+        const preview = plan.slice(0, 5).map(item => `• ${item.oldPath} → ${item.newPath}`).join('\n');
+        const extra = plan.length > 5 ? `\n… и ещё ${plan.length - 5}` : '';
+        const collisionNote = collisions > 0
+            ? `\n\n⚠️ Совпадений имён: ${collisions} — к ним будет безопасно добавлен суффикс (2), ни один файл не будет удалён или перезаписан.`
+            : '';
+
+        const confirmed = await UXDialogs.confirm(
+            this.app,
+            'Очистка имён файлов',
+            `Переименовать ${plan.length} файл(ов), удалив эмодзи и битые символы (\uFFFD)? Obsidian автоматически обновит внутренние ссылки.\n\n${preview}${extra}${collisionNote}`
+        );
+        if (!confirmed) return;
+
+        const dashboard = await this.plugin.openDashboard();
+        if (dashboard) {
+            dashboard.clear();
+            dashboard.setTitle('Очистка имён файлов');
+            dashboard.updateProgress(0, plan.length);
+        }
+
+        let renamed = 0;
+        let failed = 0;
+        for (let i = 0; i < plan.length; i++) {
+            const item = plan[i];
+            const file = fileMap.get(item.oldPath);
+            if (!file) continue;
+            try {
+                await this.app.fileManager.renameFile(file, item.newPath);
+                renamed++;
+                dashboard?.addLogMessage(`✅ ${item.oldPath} → ${item.newPath}${item.hadCollision ? ' (добавлен суффикс)' : ''}`);
+            } catch (e) {
+                failed++;
+                const msg = (e as Error)?.message || String(e);
+                dashboard?.addLogMessage(`❌ Не удалось переименовать ${item.oldPath}: ${msg}`, true);
+                Logger.error(`[VCAI] Rename failed: ${item.oldPath} -> ${item.newPath}`, e);
+            }
+            dashboard?.updateProgress(i + 1, plan.length);
+        }
+
+        dashboard?.addLogMessage(`Готово. Переименовано: ${renamed}, ошибок: ${failed}.`);
+        new Notice(`Очистка имён завершена: переименовано ${renamed}${failed > 0 ? `, ошибок ${failed}` : ''}.`);
+        if (renamed > 0) {
+            await this.indexer.reindexVault(true, dashboard || undefined);
+        }
     }
 }

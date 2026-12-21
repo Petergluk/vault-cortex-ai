@@ -19,6 +19,11 @@ export function registerPluginCommands(plugin: VaultCortex) {
     plugin.addCommand({ id: 'reindex-vault', name: 'Обслуживание: Принудительная переиндексация и кластеризация', callback: async () => { await plugin.services.runFullReindexAndClustering(true); } });
     plugin.addCommand({ id: 'find-semantic-duplicates-report', name: 'AI-Поиск: Найти семантические дубликаты (Отчет)', callback: () => plugin.services.synthesizer.findAndReportDuplicates(0.85) });
     plugin.addCommand({
+        id: 'clean-emoji-filenames',
+        name: 'Обслуживание: Очистить имена файлов от эмодзи и битых символов',
+        callback: () => plugin.services.cleanFilenamesInVault()
+    });
+    plugin.addCommand({
         id: 'clean-old-embeddings',
         name: "Обслуживание: Очистить хранилище от старого поля 'embedding'",
         callback: () => plugin.services.cleanOldEmbeddings()

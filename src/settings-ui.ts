@@ -14,6 +14,7 @@
 import { App, PluginSettingTab, Setting, Notice, SliderComponent, Modal, ButtonComponent } from 'obsidian';
 import VaultCortex from './main';
 import { GeminiModel, GEMINI_RATE_LIMITS, GEMINI_MODEL_OPTIONS, EMBEDDING_MODEL_OPTIONS, EmbeddingModel, ApiKeyEntry } from './settings';
+import { getKeyRawSuccessRate, getKeyStatusBadge, maskApiKey } from './KeyManager';
 import { renderTaxonomyView, renderRubricatorView } from './settings-editors';
 import { renderMagicOrganizeView, renderPromptsView } from './settings-views';
 
@@ -137,6 +138,12 @@ new Setting(containerEl).setName('Модель для синтеза (Synthesis)
         new Setting(advancedDetails).setName('Пропускать обработанные файлы').addToggle(toggle => toggle.setValue(this.plugin.settings.skipProcessedFiles).onChange(async (value) => { this.plugin.settings.skipProcessedFiles = value; await this.plugin.saveSettings(); }));
         new Setting(advancedDetails).setName('Минимальный размер файла').addText(text => text.setValue(String(this.plugin.settings.minFileSize)).onChange(async (value) => { this.plugin.settings.minFileSize = Number(value) || 0; await this.plugin.saveSettings(); }));
         new Setting(advancedDetails).setName('Исключенные папки').addTextArea(text => text.setValue(this.plugin.settings.excludeFolders.join(', ')).onChange(async (value) => { this.plugin.settings.excludeFolders = value.split(',').map(f => f.trim()).filter(Boolean); await this.plugin.saveSettings(); }));
+        new Setting(containerEl)
+            .setName('Очистка имён файлов (эмодзи и битые символы)')
+            .setDesc('Безопасно убирает эмодзи и символы замены (\uFFFD) из имён заметок. При совпадении имён добавляется суффикс (2), внутренние ссылки Obsidian обновляет сам.')
+            .addButton(btn => btn.setButtonText('🧹 Очистить имена файлов').onClick(async () => {
+                await this.plugin.services.cleanFilenamesInVault();
+            }));
 
         advancedDetails.createEl('h4', { text: 'Visual Browser & TF-IDF' });
         new Setting(advancedDetails).setName('Заметок на странице').addSlider(slider => slider.setLimits(10, 200, 10).setValue(this.plugin.settings.browserNotesPerPage).setDynamicTooltip().onChange(async (value) => { this.plugin.settings.browserNotesPerPage = value; await this.plugin.saveSettings(); }));
@@ -169,52 +176,109 @@ class ApiKeysModal extends Modal {
         this.modalEl.addClass('vait-keys-modal');
         this.contentEl.empty();
         const { contentEl } = this;
+        const now = Date.now();
+        const keys = this.plugin.settings.apiKeys;
+        const enabledKeys = keys.filter(k => k.enabled);
+        const coolingCount = enabledKeys.filter(k => k.cooldownUntil && k.cooldownUntil > now).length;
+        const bestKey = [...enabledKeys].sort((a, b) => (getKeyRawSuccessRate(b) ?? -1) - (getKeyRawSuccessRate(a) ?? -1))[0];
+        const bestRate = bestKey ? getKeyRawSuccessRate(bestKey) : null;
+
         contentEl.createEl('h2', { text: 'Управление API ключами' });
+        const summary = contentEl.createDiv({ cls: 'vait-keys-summary' });
+        const bestText = bestKey && bestRate !== null ? ` · Лучший: ${bestKey.name} (${bestRate}%)` : '';
+        const cooldownText = coolingCount > 0 ? ` · В паузе: ${coolingCount}` : '';
+        summary.setText(`Активно: ${enabledKeys.length} из ${keys.length}${bestText}${cooldownText}. Плагин сам выбирает самые надёжные ключи, ставит сбойные на паузу и отключает нерабочие.`);
 
-        new Setting(contentEl)
-            .addButton(button => button
-                .setButtonText('Добавить новый ключ')
-                .setCta()
-                .onClick(async () => {
-                    this.plugin.settings.apiKeys.push({
-                        id: `key_${Date.now()}`,
-                        name: `Ключ #${this.plugin.settings.apiKeys.length + 1}`,
-                        key: '',
-                        enabled: true,
-                        successCount: 0,
-                        failureCount: 0,
-                        lastUsed: 0,
-                    });
-                    await this.plugin.saveSettings();
-                    this.onOpen(); // Re-render the modal
-                }));
-
-        this.plugin.settings.apiKeys.forEach((apiKey, index) => {
-            const setting = new Setting(contentEl)
-                .addText(text => {
-                    text.setPlaceholder('Название ключа')
-                        .setValue(apiKey.name)
-                        .onChange(async (value) => {
-                            apiKey.name = value;
-                            await this.plugin.saveSettings();
-                        });
-                })
-                .addExtraButton(button => {
-                    button.setIcon('trash').setTooltip('Удалить ключ')
-                        .onClick(async () => {
-                            this.plugin.settings.apiKeys.splice(index, 1);
-                            await this.plugin.saveSettings();
-                            this.onOpen(); // Re-render
-                        });
+        const actions = contentEl.createDiv({ cls: 'vait-keys-toolbar' });
+        new ButtonComponent(actions)
+            .setButtonText('Добавить новый ключ')
+            .setCta()
+            .onClick(async () => {
+                this.plugin.settings.apiKeys.push({
+                    id: `key_${Date.now()}`,
+                    name: `Ключ #${this.plugin.settings.apiKeys.length + 1}`,
+                    key: '',
+                    enabled: true,
+                    successCount: 0,
+                    failureCount: 0,
+                    lastUsed: 0,
                 });
+                await this.plugin.saveSettings();
+                this.onOpen();
+            });
 
-            const keyWrapper = setting.controlEl.createDiv('key-input-wrapper');
-            const keyInput = keyWrapper.createEl('input', { type: 'password' });
+        new ButtonComponent(actions)
+            .setButtonText('Сортировать по надёжности')
+            .onClick(async () => {
+                this.plugin.keyManager.sortKeysByHealth();
+                await this.plugin.saveSettings();
+                this.onOpen();
+            });
+
+        new ButtonComponent(actions)
+            .setButtonText('Сбросить статистику')
+            .onClick(async () => {
+                await this.plugin.keyManager.resetStats();
+                new Notice('Статистика и временные паузы ключей сброшены.');
+                this.onOpen();
+            });
+
+        keys.forEach((apiKey, index) => {
+            const card = contentEl.createDiv({ cls: 'vait-key-card' });
+            const badge = getKeyStatusBadge(apiKey, now);
+
+            const header = card.createDiv({ cls: 'vait-key-card-header' });
+            const titleGroup = header.createDiv({ cls: 'vait-key-title-group' });
+            titleGroup.createSpan({ text: apiKey.name || `Ключ #${index + 1}`, cls: 'vait-key-name' });
+            titleGroup.createSpan({ text: maskApiKey(apiKey.key), cls: 'vait-key-mask' });
+            titleGroup.createSpan({ text: badge.label, cls: `vait-key-badge is-${badge.kind}` });
+
+            const toggleWrap = header.createDiv({ cls: 'vait-key-toggle' });
+            new Setting(toggleWrap).addToggle(toggle => {
+                toggle.setValue(apiKey.enabled)
+                    .setTooltip('Включить/выключить ключ')
+                    .onChange(async (value) => {
+                        apiKey.enabled = value;
+                        if (value) {
+                            apiKey.consecutiveFailures = 0;
+                            delete apiKey.cooldownUntil;
+                            delete apiKey.autoDisabledReason;
+                        }
+                        await this.plugin.saveSettings();
+                        this.onOpen();
+                    });
+            });
+
+            const streak = apiKey.consecutiveFailures || 0;
+            const rate = getKeyRawSuccessRate(apiKey);
+            const rateLabel = rate !== null ? ` | Успешность: ${rate}%` : '';
+            const statsText = `Успешно: ${apiKey.successCount || 0} | Ошибок: ${apiKey.failureCount || 0} | Подряд: ${streak}${rateLabel}`;
+            card.createDiv({ text: statsText, cls: 'vait-key-stats' });
+
+            if (apiKey.autoDisabledReason) {
+                card.createDiv({ text: `Причина отключения: ${apiKey.autoDisabledReason}`, cls: 'vait-key-reason' });
+            } else if (apiKey.lastError) {
+                card.createDiv({ text: `Последняя ошибка: ${apiKey.lastError}`, cls: 'vait-key-last-error' });
+            }
+
+            const controls = card.createDiv({ cls: 'vait-key-controls' });
+            const nameInput = controls.createEl('input', { type: 'text', cls: 'vait-key-name-input' });
+            nameInput.placeholder = 'Название ключа';
+            nameInput.value = apiKey.name;
+            nameInput.onchange = async () => {
+                apiKey.name = nameInput.value;
+                await this.plugin.saveSettings();
+                this.onOpen();
+            };
+
+            const keyWrapper = controls.createDiv('key-input-wrapper');
+            const keyInput = keyWrapper.createEl('input', { type: 'password', cls: 'vait-key-secret-input' });
             keyInput.value = apiKey.key;
             keyInput.placeholder = 'AIza...';
-            keyInput.onchange = async (e) => {
-                apiKey.key = (e.target as HTMLInputElement).value;
+            keyInput.onchange = async () => {
+                apiKey.key = keyInput.value.trim();
                 await this.plugin.saveSettings();
+                this.onOpen();
             };
 
             const toggleVisibility = new ButtonComponent(keyWrapper);
@@ -229,16 +293,13 @@ class ApiKeysModal extends Modal {
                     }
                 });
 
-            setting.addToggle(toggle => {
-                toggle.setValue(apiKey.enabled)
-                    .setTooltip('Включить/выключить ключ')
-                    .onChange(async (value) => {
-                        apiKey.enabled = value;
-                        await this.plugin.saveSettings();
-                    });
-            });
-
-            setting.setDesc(`Статистика: Успешно ${apiKey.successCount} | Ошибок ${apiKey.failureCount}`);
+            const deleteBtn = new ButtonComponent(controls);
+            deleteBtn.setIcon('trash').setTooltip('Удалить ключ')
+                .onClick(async () => {
+                    this.plugin.settings.apiKeys.splice(index, 1);
+                    await this.plugin.saveSettings();
+                    this.onOpen();
+                });
         });
     }
 

@@ -102,6 +102,11 @@ export interface ApiKeyEntry {
     successCount: number;
     failureCount: number;
     lastUsed: number; // timestamp
+    consecutiveFailures?: number;
+    cooldownUntil?: number;
+    autoDisabledReason?: string;
+    lastError?: string;
+    lastErrorAt?: number;
 }
 
 export interface PendingTaxonomyItem {

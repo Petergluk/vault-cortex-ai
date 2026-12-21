@@ -202,7 +202,7 @@ export class VaultIndexer {
             status: this.cleanTerm(fm.status),
             project: this.cleanTerm(fm.project),
             quality_score: typeof fm.quality_score === 'number' ? fm.quality_score : undefined,
-            sense_id: fm.sense_id,
+            sense_id: fm.sense_id || fm.Sense_ID,
             summary: fm.summary,
             processed_date: fm.processed_date,
             ai_model: fm.ai_model,

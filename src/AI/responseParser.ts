@@ -4,6 +4,7 @@
  * @description Pure, fault-tolerant Gemini JSON batch response parser with balanced brace extraction and Zod validation.
  */
 import { z, ZodError } from 'zod';
+import { stripEmojisAndBrokenChars } from '../utils/filenameCleaner';
 
 const TagsSchema = z.union([
     z.string().transform(s => s.split(',').map(tag => tag.trim()).filter(t => t.length > 0)),
@@ -34,8 +35,7 @@ export const AIProcessingResultSchema = z.object({
  * Unicode dashes, quotes, or whitespace in echoed Russian filenames.
  */
 export function normalizePathForMatch(value: string, stripDigits: boolean = false): string {
-    let normalized = value
-        .normalize('NFC')
+    let normalized = stripEmojisAndBrokenChars(value)
         .toLowerCase()
         .replace(/\.md$/i, '')
         .replace(/[\u2010-\u2015]/g, '-')
