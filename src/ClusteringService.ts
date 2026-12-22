@@ -26,6 +26,7 @@ import {
     extractClusterNamesJson,
     sanitizeClusterNamerPrompt,
 } from './utils/clusterNaming';
+import { resolvePromptModel } from './utils/promptHelpers';
 
 
 export interface ClusterResult {
@@ -135,7 +136,7 @@ export class ClusteringService {
 
         const chunkSize = options?.chunkSize ?? DEFAULT_CLUSTER_NAMING_CHUNK_SIZE;
         const chunks = chunkArray(compactPayload, chunkSize);
-        const modelToUse = this.settings.modelRoles.synthesis;
+        const modelToUse = resolvePromptModel(promptTemplate.model, this.settings.modelRoles.synthesis);
         const namingConfig = buildClusterNamingConfig(this.settings.synthesisGenerationConfig);
         const template = sanitizeClusterNamerPrompt(promptTemplate.user_prompt_template);
 
@@ -168,6 +169,7 @@ export class ClusteringService {
                         maxRetries: 3,
                         baseDelayMs: 4000,
                         abortSignal: options?.abortSignal,
+                        systemInstruction: promptTemplate.system_prompt,
                         onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
                             const msg = isKeyError
                                 ? `⚠️ Лимит квоты (пакет ${chunkIndex + 1}/${chunks.length}). Смена ключа... (${attempt}/${maxRetries})`

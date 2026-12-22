@@ -9,6 +9,8 @@ export interface GeminiRetryOptions {
     maxRetries?: number;
     baseDelayMs?: number;
     abortSignal?: AbortSignal;
+    responseMimeType?: string;
+    systemInstruction?: string;
     onRetry?: (attempt: number, maxRetries: number, delayMs: number, error: Error, isKeyError: boolean) => void;
 }
 
@@ -55,7 +57,7 @@ export class GeminiClient {
 
         let logFilePath: string | null = null;
         if (this.settings.debugModeEnabled) {
-            logFilePath = await this._logDebugData(prompt, "Pending...", modelName, batchFilePaths, promptId, effectiveConfig as GenerationConfig);
+            logFilePath = await this._logDebugData(prompt, "Pending...", modelName, batchFilePaths, promptId, effectiveConfig as GenerationConfig, retryOptions.systemInstruction, retryOptions.responseMimeType);
         }
 
         let lastError: Error | null = null;
@@ -78,7 +80,14 @@ export class GeminiClient {
 
             try {
                 const ai = new GoogleGenAI({ apiKey: apiKeyEntry.key, dangerouslyAllowBrowser: true });
-                const finalConfig = { ...effectiveConfig, responseMimeType: "application/json", abortSignal: controller.signal };
+                const responseMimeType = retryOptions.responseMimeType ?? "application/json";
+                const systemInstruction = retryOptions.systemInstruction?.trim() || undefined;
+                const finalConfig: Record<string, unknown> = {
+                    ...effectiveConfig,
+                    responseMimeType,
+                    abortSignal: controller.signal,
+                    ...(systemInstruction ? { systemInstruction } : {}),
+                };
 
                 const response = await ai.models.generateContent({ model: modelName, contents: [{ role: "user", parts: [{ text: prompt }] }], config: finalConfig });
 
@@ -196,7 +205,7 @@ export class GeminiClient {
         }
     }
 
-    private async _logDebugData(prompt: string, response: string, modelUsed: string, batchFilePaths: string[], promptId: string, config: GenerationConfig): Promise<string | null> {
+    private async _logDebugData(prompt: string, response: string, modelUsed: string, batchFilePaths: string[], promptId: string, config: GenerationConfig, systemInstruction?: string, responseMimeType?: string): Promise<string | null> {
         const logFolderName = '_VCAI_Debug_Logs';
         try {
             if (!await this.app.vault.adapter.exists(logFolderName)) await this.app.vault.createFolder(logFolderName);
@@ -205,7 +214,9 @@ export class GeminiClient {
             const fileName = `${promptId}_${timestamp}_${randomChunk}__${batchFilePaths.length}-files.md`;
             const filePath = `${logFolderName}/${fileName}`;
             const fileList = batchFilePaths.map(f => `- \`${f}\``).join('\n');
-            const logContent = `# VCAI Debug Log\n\n- **Timestamp:** ${new Date().toLocaleString()}\n- **Prompt ID:** \`${promptId}\`\n- **Model:** \`${modelUsed}\`\n- **Files (${batchFilePaths.length}):**\n${fileList}\n\n## ⚙️ Config\n\`\`\`yaml\n${stringifyYaml(config)}\n\`\`\`\n\n---\n\n## ➡️ Request\n\`\`\`text\n${prompt}\n\`\`\`\n\n---\n\n## ⬅️ Response\n\`\`\`json\n${response}\n\`\`\`\n`;
+            const sysBlock = systemInstruction?.trim() ? `## 🧠 System Instruction\n\`\`\`text\n${systemInstruction.trim()}\n\`\`\`\n\n---\n\n` : '';
+            const respFence = responseMimeType && responseMimeType !== 'application/json' ? 'markdown' : 'json';
+            const logContent = `# VCAI Debug Log\n\n- **Timestamp:** ${new Date().toLocaleString()}\n- **Prompt ID:** \`${promptId}\`\n- **Model:** \`${modelUsed}\`\n- **Files (${batchFilePaths.length}):**\n${fileList}\n\n## ⚙️ Config\n\`\`\`yaml\n${stringifyYaml(config)}\n\`\`\`\n\n---\n\n${sysBlock}## ➡️ Request\n\`\`\`text\n${prompt}\n\`\`\`\n\n---\n\n## ⬅️ Response\n\`\`\`${respFence}\n${response}\n\`\`\`\n`;
 
             if (!await this.app.vault.adapter.exists(filePath)) {
                 await this.app.vault.create(filePath, logContent.trim());
@@ -223,7 +234,7 @@ export class GeminiClient {
     private async _appendToLogFile(filePath: string, responseText: string): Promise<void> {
         try {
             const content = await this.app.vault.adapter.read(filePath);
-            const updatedContent = content.replace("\`\`\`json\nPending...\n\`\`\`", `\`\`\`json\n${responseText || "EMPTY RESPONSE"}\n\`\`\``);
+            const updatedContent = content.replace(/```(json|markdown)\nPending\.\.\.\n```/, (_m, lang) => "```" + lang + "\n" + (responseText || "EMPTY RESPONSE") + "\n```");
             await this.app.vault.adapter.write(filePath, updatedContent);
         } catch (error) { Logger.error(`Failed to append to log file ${filePath}:`, error); }
     }

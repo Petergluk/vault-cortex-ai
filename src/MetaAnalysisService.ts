@@ -19,7 +19,8 @@ import { DataManager } from './DataManager';
 import { DictionaryItem } from './defaults';
 import { AIEnrichmentEngine } from './engine';
 import { ProcessingDashboardView } from './dashboard';
-import { getDeduplicationPrompts, getDescriptionPrompts, getTagMergePrompts } from './prompts/taxonomyGenesisPrompts';
+import { getDeduplicationPrompts, getDescriptionPrompts } from './prompts/taxonomyGenesisPrompts';
+import { resolvePromptModel } from './utils/promptHelpers';
 
 // Response contract from AI for a single taxonomy key (e.g., 'contentTypes')
 interface AIUnificationResult {
@@ -118,7 +119,7 @@ export class MetaAnalysisService {
                 maxOutputTokens: Math.min(Number(this.settings.synthesisGenerationConfig.maxOutputTokens) || 8192, 16384),
             };
             const { responseText } = await this.engine.callGeminiAPI(
-                `${system_prompt}\n\n${user_prompt_template}`,
+                user_prompt_template,
                 modelToUse,
                 [],
                 'meta_analysis_dedup',
@@ -127,6 +128,7 @@ export class MetaAnalysisService {
                 {
                     maxRetries: 5,
                     baseDelayMs: 5000,
+                    systemInstruction: system_prompt,
                     onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
                         dashboard.addLogMessage(
                             isKeyError
@@ -242,7 +244,7 @@ export class MetaAnalysisService {
             const { system_prompt, user_prompt_template } = getDescriptionPrompts(translatedField, termsNeedingDescription.map(t => t.name), vaultContext, targetField);
 
             const { responseText } = await this.engine.callGeminiAPI(
-                `${system_prompt}\n\n${user_prompt_template}`,
+                user_prompt_template,
                 modelToUse,
                 [],
                 'meta_analysis_desc',
@@ -251,6 +253,7 @@ export class MetaAnalysisService {
                 {
                     maxRetries: 5,
                     baseDelayMs: 5000,
+                    systemInstruction: system_prompt,
                     onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
                         dashboard.addLogMessage(
                             isKeyError
@@ -411,10 +414,11 @@ export class MetaAnalysisService {
                 const userPromptTemplate = promptDef ? promptDef.user_prompt_template : 'Сгруппируй следующие теги:\n{TAGS_CHUNK}';
                 const userPrompt = userPromptTemplate.replace('{TAGS_CHUNK}', chunk.join('\n'));
 
+                const tagModel = resolvePromptModel(promptDef?.model, modelToUse);
                 try {
                     const result = await this.engine.callGeminiAPI(
-                        systemPrompt + '\n\n' + userPrompt,
-                        modelToUse,
+                        userPrompt,
+                        tagModel,
                         [],
                         'meta_tag_merge',
                         this.settings.synthesisGenerationConfig,
@@ -422,6 +426,7 @@ export class MetaAnalysisService {
                         {
                             maxRetries: 3,
                             baseDelayMs: 5000,
+                            systemInstruction: systemPrompt,
                             onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
                                 dashboard.addLogMessage(
                                     isKeyError

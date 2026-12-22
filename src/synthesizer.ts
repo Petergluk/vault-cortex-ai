@@ -19,6 +19,7 @@ import { VaultCortexSettings } from './settings';
 import { AIEnrichmentEngine } from './engine';
 import { PromptItem } from './defaults';
 import { ProcessingDashboardView } from './dashboard';
+import { resolvePromptModel, sanitizeSynthesizerPrompt } from './utils/promptHelpers';
 
 /**
  * @interface DuplicateGroup
@@ -144,19 +145,17 @@ export class DuplicateSynthesizer {
                 `### [${index + 1}] ${item.path}\n\n${item.content.trim()}\n\n---`
             ).join('\n');
 
-            const prompt = promptTemplate.user_prompt_template
+            const prompt = sanitizeSynthesizerPrompt(promptTemplate.user_prompt_template)
                 .replace(/{count}/g, String(files.length))
                 .replace(/{texts}/g, combinedTexts);
 
-            const fullPrompt = `${promptTemplate.system_prompt}\n\n${prompt}`;
-
             // 2. Call AI for Synthesis
-            dashboard.addLogMessage(`2/3. Отправка запроса на синтез в AI... Модель: ${this.settings.modelRoles.synthesis}`);
+            const modelToUse = resolvePromptModel(promptTemplate.model, this.settings.modelRoles.synthesis);
+            dashboard.addLogMessage(`2/3. Отправка запроса на синтез в AI... Модель: ${modelToUse}`);
             dashboard.updateProgress(2, 3);
-            const modelToUse = this.settings.modelRoles.synthesis;
 
             const { responseText } = await this.engine.callGeminiAPI(
-                fullPrompt,
+                prompt,
                 modelToUse,
                 files.map(f => f.path),
                 'note_synthesizer',
@@ -165,6 +164,8 @@ export class DuplicateSynthesizer {
                 {
                     maxRetries: 5,
                     baseDelayMs: 5000,
+                    responseMimeType: 'text/plain',
+                    systemInstruction: promptTemplate.system_prompt,
                     onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
                         const msg = isKeyError
                             ? `⚠️ Лимит квоты. Смена ключа... (Попытка ${attempt}/${maxRetries})`

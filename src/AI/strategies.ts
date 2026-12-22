@@ -15,6 +15,7 @@ import { PromptItem } from '../defaults';
 import { DataManager } from '../DataManager';
 import { VaultCortexSettings } from '../settings';
 import { VaultIndexer } from '../indexer';
+import { ensureCategorizerFileIdGuard } from '../utils/promptHelpers';
 
 /**
  * @interface FileWithContent
@@ -60,7 +61,7 @@ export class TextAnalyzerStrategy implements AIProcessingStrategy {
 
     public buildPrompt(payload: any[]): string {
         const payloadJson = JSON.stringify(payload, null, 2);
-        let prompt = `${this.promptTemplate.system_prompt}\n\n${this.promptTemplate.user_prompt_template}`;
+        let prompt = this.promptTemplate.user_prompt_template;
 
         const useDicts = this.settings.useTaxonomyInAnalysis;
         const contentTypesDesc = useDicts ? this.dataManager.getFormattedContentTypes() : 'Не использовать. Сгенерируй самостоятельно.';
@@ -117,7 +118,7 @@ export class CategorizerStrategy implements AIProcessingStrategy {
     }
 
     public buildPrompt(payload: any[]): string {
-        let prompt = `${this.promptTemplate.system_prompt}\n\n${this.promptTemplate.user_prompt_template}`;
+        let prompt = this.promptTemplate.user_prompt_template;
         const folderStructure = this.settings.rubricator ? stringifyYaml(this.settings.rubricator) : 'Структура папок не задана.';
 
         // Explicitly extract the single payload item
@@ -130,6 +131,6 @@ export class CategorizerStrategy implements AIProcessingStrategy {
         prompt = prompt.replace(/{TEXT_CONTENT}/g, "Полный текст не предоставляется для этой задачи.");
         prompt = prompt.replace(/{REAL_FOLDER_STRUCTURE}/g, folderStructure);
 
-        return prompt;
+        return ensureCategorizerFileIdGuard(prompt);
     }
 }

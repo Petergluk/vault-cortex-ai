@@ -24,6 +24,7 @@ import { AIProcessingStrategy, FileWithContent, TextAnalyzerStrategy, Categorize
 import { KeyManager } from './KeyManager';
 import { AIProcessingResult, parseBatchResponse as sharedParseBatchResponse, normalizePathForMatch } from './AI/responseParser';
 import { cleanFilenameStem } from './utils/filenameCleaner';
+import { resolvePromptModel } from './utils/promptHelpers';
 
 // Response schema and balanced-brace parser moved to ./AI/responseParser.ts
 
@@ -98,7 +99,7 @@ export class AIEnrichmentEngine {
                 return { successCount: 0, skippedCount: totalSkipped };
             }
 
-            const modelToUse = this.settings.modelRoles.enrichment;
+            const modelToUse = resolvePromptModel(strategy.promptTemplate.model, this.settings.modelRoles.enrichment) as GeminiModel;
             dashboard.addLogMessage(`Начинаю операцию для ${filesToProcess.length} файлов. Пропущено: ${skippedCount}. Модель: ${modelToUse}`);
 
             this.updateDashboardStats(dashboard, totalFiles, 0, skippedCount);
@@ -185,6 +186,7 @@ export class AIEnrichmentEngine {
                     maxRetries: maxAttempts,
                     baseDelayMs: 2000,
                     abortSignal: this.abortController?.signal,
+                    systemInstruction: strategy.promptTemplate.system_prompt,
                     onRetry: (attempt, maxRetries, delayMs, _error, isKeyError) => {
                         if (isKeyError) {
                             dashboard.addLogMessage(`Ошибка квоты/ключа. Повторная попытка ${attempt}/${maxRetries} с другим ключом...`, true);

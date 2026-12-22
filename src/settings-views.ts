@@ -16,6 +16,7 @@ import { VaultCortexSettingTab } from './settings-ui';
 import { PromptItem, DEFAULT_PROMPTS } from './defaults';
 import { GEMINI_MODEL_OPTIONS } from './settings';
 import { UXDialogs } from './utils/UXDialogs';
+import { getPromptVariablesHelp } from './utils/promptHelpers';
 
 export async function renderMagicOrganizeView(tab: VaultCortexSettingTab, containerEl: HTMLElement) {
     containerEl.createEl('h3', { text: '✨ Волшебная кнопка (Magic Organize)' });
@@ -124,18 +125,36 @@ class PromptEditModal extends Modal {
         });
 
         const variablesEl = contentEl.createDiv('vait-prompt-variables');
+        const vars = getPromptVariablesHelp(this.prompt.id);
         variablesEl.createEl('details', {}, (details) => {
-            details.createEl('summary', { text: 'Доступные Переменные (Placeholders)' });
+            details.createEl('summary', { text: `Доступные переменные (${vars.length})` });
             details.createEl('ul', {}, (ul) => {
-                ul.createEl('li', { text: '`{TEXT_CONTENT}`: Массив JSON с содержимым файлов.' });
-                ul.createEl('li', { text: '`{CONTENT_TYPES_DESC}`: Словарь типов контента.' });
-                ul.createEl('li', { text: '`{QUALITY_CRITERIA}`: Критерии шкалы качества.' });
-                ul.createEl('li', { text: '`{REAL_FOLDER_STRUCTURE}`: Структура рубрикатора.' });
-                ul.createEl('li', { text: 'И другие переменные, специфичные для промпта.' });
+                vars.forEach(v => {
+                    const li = ul.createEl('li');
+                    li.createEl('code', { text: v.name });
+                    li.appendText(` — ${v.description}`);
+                });
             });
         });
 
-        new Setting(contentEl).addButton(btn => btn.setButtonText('Сохранить').setCta().onClick(async () => {
+        const footerSetting = new Setting(contentEl);
+        const defaultDef = DEFAULT_PROMPTS.find(p => p.id === this.prompt.id);
+        if (defaultDef) {
+            footerSetting.addButton(btn => btn.setButtonText('Сбросить этот промпт').setWarning().onClick(async () => {
+                const confirmed = await UXDialogs.confirm(
+                    this.app,
+                    'Сброс промпта',
+                    `Восстановить стандартный текст для «${this.prompt.name}»? Остальные промпты не изменятся.`,
+                    true
+                );
+                if (!confirmed) return;
+                this.prompt = { ...defaultDef };
+                await this.onSave(this.prompt);
+                new Notice(`Промпт «${defaultDef.name}» сброшен к стандартному.`);
+                (this as any).close();
+            }));
+        }
+        footerSetting.addButton(btn => btn.setButtonText('Сохранить').setCta().onClick(async () => {
             await this.onSave(this.prompt);
             (this as any).close();
         }));
