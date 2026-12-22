@@ -20,7 +20,8 @@ import { DuplicateSynthesizer } from './synthesizer';
 import { MetaAnalysisService } from './MetaAnalysisService';
 import { FilePatcher, PatchableField } from './FilePatcher';
 import VaultCortex from './main';
-import { ClusteringService } from './ClusteringService';
+import { ClusteringService, ClusterNamerPayload } from './ClusteringService';
+import { isFallbackClusterName, mergeClusterNames } from './utils/clusterNaming';
 import { UXDialogs } from './utils/UXDialogs';
 import { planEmojiFilenameCleanup } from './utils/filenameCleaner';
 
@@ -71,31 +72,35 @@ export class ServiceFacade {
                 return;
             }
 
+            dashboard.setTitle('Этап 3/4: Кластеризация Тематических Столов...');
             dashboard.addLogMessage('Этап 3/4: Кластеризация Тематических Столов...');
             dashboard.updateProgress(80, 100);
 
             const clusterResult = await this.clusteringService.buildClusters(filesWithEmbeddings, this.settings.numberOfClusters);
 
             if (clusterResult.clusterCentroids.length === 0) {
+                dashboard.setTitle('Кластеризация не выполнена');
                 dashboard.addLogMessage('Кластеризация не была выполнена (недостаточно данных).');
                 return;
             }
 
+            dashboard.setTitle('Этап 4/4: Именование кластеров (AI)...');
             dashboard.addLogMessage('Этап 4/4: Именование кластеров (AI)...');
-            dashboard.updateProgress(90, 100);
+            dashboard.updateProgress(85, 100);
 
+            const fileMap = new Map(filesWithEmbeddings.map(f => [f.file.path, f.file]));
             const clusterIdToFiles = new Map<number, IndexedFile[]>();
             clusterResult.filePathToClusterId.forEach((clusterId, filePath) => {
-                const fileEntry = filesWithEmbeddings.find(f => f.file.path === filePath);
+                const fileEntry = fileMap.get(filePath);
                 if (fileEntry) {
                     if (!clusterIdToFiles.has(clusterId)) {
                         clusterIdToFiles.set(clusterId, []);
                     }
-                    clusterIdToFiles.get(clusterId)?.push(fileEntry.file);
+                    clusterIdToFiles.get(clusterId)?.push(fileEntry);
                 }
             });
 
-            const clustersPayload = clusterResult.clusterCentroids.map((centroid, index) => {
+            const clustersPayload = clusterResult.clusterCentroids.map((_centroid, index) => {
                 const clusterFiles = clusterIdToFiles.get(index) || [];
                 const summaries = clusterFiles
                     .map(f => f.metadata?.summary)
@@ -105,16 +110,31 @@ export class ServiceFacade {
                 return {
                     id: index,
                     size: clusterFiles.length,
-                    summaries: summaries,
+                    summaries,
                 };
             }).filter(c => c.summaries.length > 0);
 
-            const namesFromAI = await this.clusteringService.generateClusterNames(clustersPayload, dashboard);
+            const abortController = new AbortController();
+            dashboard.setAbortHandler(() => abortController.abort());
+            dashboard.setProcessing(true);
 
-            let finalClusterNames = clustersPayload.map(c => {
-                const aiName = namesFromAI.find(n => n.id === c.id)?.name || `Тематический Стол ${c.id + 1}`;
-                return { id: c.id, name: aiName, topTerms: [] };
-            });
+            let namesFromAI: { id: number; name: string; topTerms: string[] }[] = [];
+            try {
+                namesFromAI = await this.clusteringService.generateClusterNames(clustersPayload, dashboard, {
+                    abortSignal: abortController.signal,
+                    onProgress: (done, total) => {
+                        const pct = total > 0 ? 85 + Math.round((done / total) * 14) : 99;
+                        dashboard.updateProgress(pct, 100);
+                    },
+                });
+            } finally {
+                dashboard.setProcessing(false);
+                dashboard.setAbortHandler(null);
+            }
+
+            const validIds = clustersPayload.map(c => c.id);
+            const finalClusterNames = mergeClusterNames([], namesFromAI, validIds);
+            const namedCount = finalClusterNames.filter(c => !isFallbackClusterName(c.name, c.id)).length;
 
             this.plugin.settings.clusterNames = finalClusterNames;
             await this.plugin.saveSettings();
@@ -122,13 +142,103 @@ export class ServiceFacade {
             await this.indexer.applyClusteringResult(clusterResult.filePathToClusterId);
 
             dashboard.updateProgress(100, 100);
-            dashboard.addLogMessage(`✅ Процесс завершен. Найдено ${finalClusterNames.length} тематических столов.`, false);
-            new Notice('Переиндексация и кластеризация успешно завершены!');
+            dashboard.setTitle(`Готово · Найдено ${finalClusterNames.length} тематических столов`);
+            dashboard.addLogMessage(`✅ Процесс завершен. Найдено ${finalClusterNames.length} столов (названо AI: ${namedCount}/${finalClusterNames.length}).`, false);
+            new Notice(`Готово: ${finalClusterNames.length} столов (с названиями AI: ${namedCount}).`);
 
         } catch (error) {
+            dashboard.setProcessing(false);
+            dashboard.setAbortHandler(null);
+            dashboard.setTitle('Ошибка при индексации и кластеризации');
             const errorMessage = `Критическая ошибка: ${(error as Error).message}`;
             dashboard.addLogMessage(errorMessage, true);
             Logger.error(errorMessage, error);
+        }
+    }
+
+    public async renameExistingClusters(onlyUnnamed: boolean = false): Promise<void> {
+        const allFiles = await this.indexer.getAllIndexedFiles();
+        const clusterIdToFiles = new Map<number, IndexedFile[]>();
+        for (const file of allFiles) {
+            const cid = file.metadata?.cluster_id;
+            if (cid === undefined) continue;
+            if (!clusterIdToFiles.has(cid)) clusterIdToFiles.set(cid, []);
+            clusterIdToFiles.get(cid)!.push(file);
+        }
+
+        if (clusterIdToFiles.size === 0) {
+            new Notice('Кластеры ещё не созданы. Сначала запустите переиндексацию и кластеризацию.');
+            return;
+        }
+
+        const existingMap = new Map(this.plugin.settings.clusterNames.map(c => [c.id, c]));
+        const allClusterIds = Array.from(clusterIdToFiles.keys()).sort((a, b) => a - b);
+
+        const targetIds = onlyUnnamed
+            ? allClusterIds.filter(id => isFallbackClusterName(existingMap.get(id)?.name, id))
+            : allClusterIds;
+
+        if (targetIds.length === 0) {
+            new Notice('У всех тематических столов уже есть названия.');
+            return;
+        }
+
+        const clustersPayload: ClusterNamerPayload[] = targetIds.map(id => {
+            const files = clusterIdToFiles.get(id) || [];
+            const summaries = files
+                .map(f => f.metadata?.summary)
+                .filter((s): s is string => !!s)
+                .slice(0, 10);
+            return { id, size: files.length, summaries };
+        }).filter(c => c.summaries.length > 0);
+
+        if (clustersPayload.length === 0) {
+            new Notice('В выбранных кластерах нет резюме (summary) для именования.');
+            return;
+        }
+
+        const dashboard = await this.plugin.openDashboard();
+        if (!dashboard) {
+            new Notice('Не удалось открыть дашборд для отображения прогресса.');
+            return;
+        }
+
+        const abortController = new AbortController();
+        dashboard.clear();
+        dashboard.setTitle(`Именование тематических столов (0/${clustersPayload.length})`);
+        dashboard.addLogMessage(`Запускаю AI-именование ${clustersPayload.length} столов пакетами (без пересчёта векторов и кластеров)...`);
+        dashboard.updateProgress(0, clustersPayload.length);
+        dashboard.setAbortHandler(() => abortController.abort());
+        dashboard.setProcessing(true);
+
+        try {
+            const namesFromAI = await this.clusteringService.generateClusterNames(clustersPayload, dashboard, {
+                abortSignal: abortController.signal,
+                onProgress: (done, total) => {
+                    dashboard.setTitle(`Именование тематических столов (${done}/${total})`);
+                    dashboard.updateProgress(done, total);
+                },
+            });
+
+            const merged = mergeClusterNames(this.plugin.settings.clusterNames, namesFromAI, allClusterIds);
+            this.plugin.settings.clusterNames = merged;
+            await this.plugin.saveSettings();
+            this.plugin.events.emit(VaultCortex.EVENT_INDEX_UPDATED);
+
+            const namedTotal = merged.filter(c => !isFallbackClusterName(c.name, c.id)).length;
+            dashboard.setTitle(`Готово · Названо столов: ${namedTotal}/${allClusterIds.length}`);
+            dashboard.updateProgress(clustersPayload.length, clustersPayload.length);
+            dashboard.addLogMessage(`✅ Получено новых названий: ${namesFromAI.length}/${clustersPayload.length}. Всего названо: ${namedTotal}/${allClusterIds.length}.`);
+            new Notice(`Обновлены названия столов: ${namesFromAI.length} новых (всего с именами: ${namedTotal}/${allClusterIds.length}).`);
+        } catch (error) {
+            const msg = `Ошибка именования столов: ${(error as Error).message}`;
+            dashboard.setTitle('Ошибка именования столов');
+            dashboard.addLogMessage(msg, true);
+            Logger.error(msg, error);
+            new Notice(msg);
+        } finally {
+            dashboard.setProcessing(false);
+            dashboard.setAbortHandler(null);
         }
     }
 

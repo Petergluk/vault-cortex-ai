@@ -24,6 +24,7 @@ import { VIEW_TYPE_VISUAL_BROWSER, BrowserState } from './types';
 import VaultCortex from '../main';
 import { VaultCortexEventEmitter } from '../utils/EventEmitter';
 import { UXDialogs } from '../utils/UXDialogs';
+import { isFallbackClusterName } from '../utils/clusterNaming';
 
 export { VIEW_TYPE_VISUAL_BROWSER };
 
@@ -154,7 +155,7 @@ export class VisualNoteBrowser extends ItemView {
         this.specialViewModeTitle = null;
         this.specialModeFiles = undefined;
 
-        if (key === 'viewMode' && value !== 'clusters') {
+        if (key === 'viewMode') {
             this.stateManager.state.clusterFilterId = 'all';
         }
 
@@ -191,6 +192,10 @@ export class VisualNoteBrowser extends ItemView {
 
         this.renderer.renderFilters(this.stateManager.state, smartOptions, this.handleStateChange.bind(this));
 
+        const unnamedCount = this.stateManager.state.viewMode === 'clusters'
+            ? this.stateManager.clusteredGroups.filter(g => isFallbackClusterName(g.name, g.id)).length
+            : 0;
+
         this.renderer.renderBulkActions(
             this.stateManager.state,
             selectedCount,
@@ -203,7 +208,8 @@ export class VisualNoteBrowser extends ItemView {
             onDeleteSelected: this.deleteSelected.bind(this),
             onClearClusterFilter: this.handleClearClusterFilter.bind(this),
             onSynthesizeSelected: this.synthesizeSelected.bind(this),
-        });
+            onRenameClusters: this.handleRenameClusters.bind(this),
+        }, { unnamedCount });
 
         this.renderVisibleFiles();
     }
@@ -244,9 +250,23 @@ export class VisualNoteBrowser extends ItemView {
         }
     }
 
+    private async handleRenameClusters(onlyUnnamed: boolean) {
+        const plugin = (this.app as any).plugins?.plugins?.['vault-cortex-ai'];
+        if (plugin?.services?.renameExistingClusters) {
+            await plugin.services.renameExistingClusters(onlyUnnamed);
+            this.renderAll();
+        } else {
+            new Notice('Ошибка: модуль именования кластеров не найден.');
+        }
+    }
+
     private renderClusterCard(group: ClusterGroup) {
         if (!group) return;
-        this.renderer.renderClusterCard(group, this.handleClusterClick.bind(this));
+        this.renderer.renderClusterCard(
+            group,
+            this.handleClusterClick.bind(this),
+            isFallbackClusterName(group.name, group.id)
+        );
     }
 
 

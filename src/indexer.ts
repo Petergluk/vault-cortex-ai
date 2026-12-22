@@ -117,7 +117,7 @@ export class VaultIndexer {
 
                 if (i % CHUNK_SIZE === 0) {
                     if (dashboard) {
-                        dashboard.setTitle(`Этап 2.5/4: Расчет векторов... (${Math.round((i / totalFiles) * 100)}%)`);
+                        dashboard.setTitle(`Этап 2/4: Индексация заметок и векторов... (${Math.round((i / totalFiles) * 100)}%)`);
                         dashboard.updateProgress(totalFiles * 1.5 + i, totalFiles * 2.5);
                     }
                     await this.sleep(0);

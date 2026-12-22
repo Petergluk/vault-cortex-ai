@@ -826,34 +826,72 @@
 }
 
 .vnb-cluster-card {
-    background-color: var(--background-secondary-alt);
-    border-radius: 10px;
-    padding: 1.5rem;
+    background-color: var(--background-secondary);
+    border-radius: 8px;
+    padding: 1.15rem 1.25rem;
     cursor: pointer;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 0.75rem;
-    border: 2px solid var(--text-accent);
-    transition: all 0.3s ease;
+    gap: 0.85rem;
+    border: 1px solid var(--background-modifier-border);
+    transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.18s ease;
 }
 
 .vnb-cluster-card:hover {
-    transform: translateY(-3px);
-    box-shadow: 0 4px 10px var(--background-modifier-box-shadow);
+    border-color: var(--background-modifier-border-hover);
+    background-color: var(--background-secondary-alt);
+    transform: translateY(-1px);
+}
+
+.vnb-cluster-card-top {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
 }
 
 .vnb-cluster-card h3 {
-    color: var(--text-accent);
-    margin-top: 0;
-    margin-bottom: 5px;
-    font-size: 1.2em;
+    color: var(--text-normal);
+    margin: 0;
+    font-size: 1.05em;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.vnb-cluster-card.is-unnamed h3 {
+    color: var(--text-muted);
+    font-weight: 500;
 }
 
 .vnb-cluster-count {
-    font-weight: bold;
+    font-weight: 400;
+    font-size: 0.88em;
+    color: var(--text-muted);
+    margin: 0;
+}
+
+.vnb-cluster-open-btn {
+    align-self: flex-start;
+    background-color: var(--background-primary);
+    color: var(--text-muted);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 6px;
+    font-size: 0.84em;
+    font-weight: 500;
+    padding: 0.3rem 0.7rem;
+    box-shadow: none;
+    transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.vnb-cluster-open-btn:hover {
     color: var(--text-normal);
-    margin-bottom: 10px;
+    border-color: var(--background-modifier-border-hover);
+    background-color: var(--background-primary);
+}
+
+.vnb-cluster-action-btn {
+    border: 1px solid var(--interactive-accent);
+    color: var(--text-normal);
 }
 
 .vnb-cluster-terms {

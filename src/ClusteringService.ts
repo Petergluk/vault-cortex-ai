@@ -17,8 +17,15 @@ import { Notice, stringifyYaml } from "obsidian";
 import { AIEnrichmentEngine } from "./engine";
 import { VaultCortexSettings, ClusterNameItem } from "./settings";
 import { ProcessingDashboardView } from "./dashboard";
-import { z } from "zod";
 import ClusteringWorker from './workers/clustering.worker?worker';
+import {
+    DEFAULT_CLUSTER_NAMING_CHUNK_SIZE,
+    buildClusterNamingConfig,
+    chunkArray,
+    compactClusterPayload,
+    extractClusterNamesJson,
+    sanitizeClusterNamerPrompt,
+} from './utils/clusterNaming';
 
 
 export interface ClusterResult {
@@ -31,13 +38,6 @@ export interface ClusterNamerPayload {
     size: number;
     summaries: string[];
 }
-
-const ClusterNamerResultSchema = z.array(
-    z.object({
-        id: z.number(),
-        name: z.string(),
-    })
-);
 
 export class ClusteringService {
 
@@ -113,8 +113,17 @@ export class ClusteringService {
      * @param {ProcessingDashboardView} [dashboard] - An optional dashboard to log progress.
      * @returns {Promise<ClusterNameItem[]>} A promise that resolves with the named clusters.
      */
-    public async generateClusterNames(clustersPayload: ClusterNamerPayload[], dashboard?: ProcessingDashboardView): Promise<ClusterNameItem[]> {
-        if (clustersPayload.length === 0) return [];
+    public async generateClusterNames(
+        clustersPayload: ClusterNamerPayload[],
+        dashboard?: ProcessingDashboardView,
+        options?: {
+            abortSignal?: AbortSignal;
+            chunkSize?: number;
+            onProgress?: (completedClusters: number, totalClusters: number) => void;
+        }
+    ): Promise<ClusterNameItem[]> {
+        const compactPayload = compactClusterPayload(clustersPayload);
+        if (compactPayload.length === 0) return [];
 
         const promptTemplate = this.settings.prompts.find(p => p.id === 'cluster_namer');
         if (!promptTemplate) {
@@ -124,64 +133,76 @@ export class ClusteringService {
             return [];
         }
 
-        const payloadYaml = stringifyYaml(clustersPayload);
-        const prompt = promptTemplate.user_prompt_template.replace(/{CLUSTERS_PAYLOAD}/g, payloadYaml);
+        const chunkSize = options?.chunkSize ?? DEFAULT_CLUSTER_NAMING_CHUNK_SIZE;
+        const chunks = chunkArray(compactPayload, chunkSize);
         const modelToUse = this.settings.modelRoles.synthesis;
+        const namingConfig = buildClusterNamingConfig(this.settings.synthesisGenerationConfig);
+        const template = sanitizeClusterNamerPrompt(promptTemplate.user_prompt_template);
 
-        let responseText = "";
-        try {
-            const result = await this.engine.callGeminiAPI(
-                prompt,
-                modelToUse,
-                [],
-                'cluster_naming',
-                this.settings.synthesisGenerationConfig,
-                60000,
-                {
-                    maxRetries: 5,
-                    baseDelayMs: 5000,
-                    onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
-                        const msg = isKeyError
-                            ? `⚠️ Лимит квоты. Смена ключа... (Попытка ${attempt}/${maxRetries})`
-                            : `⚠️ Ошибка API. Повтор через ${(delayMs / 1000).toFixed(1)} сек... (Попытка ${attempt}/${maxRetries})`;
-                        if (dashboard) dashboard.addLogMessage(msg, true);
-                        else Logger.warn(msg);
+        const collected: ClusterNameItem[] = [];
+        let completedClusters = 0;
+        let failedChunks = 0;
+
+        for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
+            if (options?.abortSignal?.aborted) {
+                dashboard?.addLogMessage(`⏹ Именование остановлено пользователем (успешно: ${collected.length}/${compactPayload.length}).`, true);
+                break;
+            }
+
+            const chunk = chunks[chunkIndex];
+            const payloadYaml = stringifyYaml(chunk);
+            const prompt = template.replace(/{CLUSTERS_PAYLOAD}/g, payloadYaml);
+            const allowedIds = new Set(chunk.map(item => item.id));
+
+            dashboard?.addLogMessage(`Именование кластеров: пакет ${chunkIndex + 1}/${chunks.length} (столов: ${chunk.length}, без thinking_level)...`);
+
+            try {
+                const result = await this.engine.callGeminiAPI(
+                    prompt,
+                    modelToUse,
+                    [],
+                    'cluster_naming',
+                    namingConfig,
+                    45000,
+                    {
+                        maxRetries: 3,
+                        baseDelayMs: 4000,
+                        abortSignal: options?.abortSignal,
+                        onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
+                            const msg = isKeyError
+                                ? `⚠️ Лимит квоты (пакет ${chunkIndex + 1}/${chunks.length}). Смена ключа... (${attempt}/${maxRetries})`
+                                : `⚠️ Ошибка API (пакет ${chunkIndex + 1}/${chunks.length}). Повтор через ${(delayMs / 1000).toFixed(1)} сек... (${attempt}/${maxRetries})`;
+                            if (dashboard) dashboard.addLogMessage(msg, true);
+                            else Logger.warn(msg);
+                        }
                     }
+                );
+
+                const parsedItems = extractClusterNamesJson(result.responseText, allowedIds);
+                collected.push(...parsedItems);
+                dashboard?.addLogMessage(`✅ Пакет ${chunkIndex + 1}/${chunks.length}: получено названий ${parsedItems.length}/${chunk.length}.`);
+            } catch (error) {
+                if ((error as Error)?.name === 'AbortError' || options?.abortSignal?.aborted) {
+                    dashboard?.addLogMessage(`⏹ Именование остановлено пользователем (сохранено: ${collected.length}/${compactPayload.length}).`, true);
+                    break;
                 }
-            );
-            responseText = result.responseText;
-        } catch (error) {
-            const msg = `❌ Ошибка API при именовании кластеров: ${error}`;
-            if (dashboard) dashboard.addLogMessage(msg, true);
-            else Logger.error(msg);
-            return [];
-        }
-
-        try {
-            const jsonMatch = responseText.match(/\[[\s\S]*\]/);
-            if (!jsonMatch) {
-                const msg = `AI вернул не-JSON ответ:\n${responseText}`;
+                failedChunks++;
+                const errMsg = (error as Error)?.message || String(error);
+                const msg = `⚠️ Пакет ${chunkIndex + 1}/${chunks.length} не удался: ${errMsg}`;
+                Logger.error(`[Clusterer] ${msg}`, error);
                 if (dashboard) dashboard.addLogMessage(msg, true);
-                throw new Error("AI returned a non-array response.");
             }
 
-            const parsedResult = ClusterNamerResultSchema.safeParse(JSON.parse(jsonMatch[0]));
-
-            if (!parsedResult.success) {
-                Logger.error('[Clusterer] Zod validation failed:', parsedResult.error);
-                if (dashboard) dashboard.addLogMessage(`Ошибка валидации структуры от AI. Сырой ответ: ${jsonMatch[0]}`, true);
-                throw new Error(`Invalid data structure from AI: ${parsedResult.error.message}`);
-            }
-
-            return parsedResult.data.map(item => ({ id: item.id, name: item.name, topTerms: [] }));
-
-        } catch (error) {
-            const errorMessage = (error as Error).message;
-            const msg = `Ошибка именования кластеров AI: ${errorMessage}`;
-            Logger.error(`[Clusterer] Full error object during AI call:`, error); // DIAGNOSTIC: Log the full error object.
-            if (dashboard) dashboard.addLogMessage(msg, true);
-            else new Notice(msg);
-            return [];
+            completedClusters += chunk.length;
+            options?.onProgress?.(completedClusters, compactPayload.length);
         }
+
+        if (failedChunks > 0 && collected.length > 0) {
+            dashboard?.addLogMessage(`⚠️ Сохранено ${collected.length} названий. Пропущено пакетов: ${failedChunks}. Повторить можно кнопкой «✨ Назвать пустые».`, true);
+        } else if (collected.length === 0 && !options?.abortSignal?.aborted) {
+            dashboard?.addLogMessage('❌ Не удалось получить названия кластеров от AI. Попробуйте позже или выберите другую модель для синтеза.', true);
+        }
+
+        return collected;
     }
 }

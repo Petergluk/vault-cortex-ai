@@ -141,45 +141,66 @@ export class BrowserRenderer {
             onDeleteSelected: () => void,
             onClearClusterFilter: () => void,
             onSynthesizeSelected: () => void,
-        }
+            onRenameClusters: (onlyUnnamed: boolean) => void,
+        },
+        clusterMeta?: { unnamedCount: number }
     ) {
         const bulkButtons = this.container.querySelector('.vnb-bulk-buttons');
         if (!bulkButtons) return;
         bulkButtons.empty();
-        
-        if (state.clusterFilterId !== 'all') {
+
+        const isClusterGrid = state.viewMode === 'clusters';
+        const unnamedCount = clusterMeta?.unnamedCount ?? 0;
+
+        if (isClusterGrid) {
+            const suffix = unnamedCount > 0 ? ` · без названия: ${unnamedCount}` : '';
+            this.stats.setText(`Тематических столов: ${displayedCount}${suffix}`);
+        } else if (state.clusterFilterId !== 'all') {
             this.stats.setText(`Файлов в кластере: ${displayedCount}. Выбрано: ${selectedCount}`);
         } else {
             this.stats.setText(`Выбрано: ${selectedCount} из ${displayedCount}`);
         }
 
         const leftSide = bulkButtons.createDiv('vnb-bulk-group');
-        
-        if (state.clusterFilterId !== 'all') {
-            leftSide.createEl('button', { text: '← К Кластерам' }).onClickEvent(handlers.onClearClusterFilter);
-        }
-        
-        leftSide.createEl('button', { text: 'Выделить все' }).onClickEvent(handlers.onSelectAll);
-        leftSide.createEl('button', { text: 'Инвертировать' }).onClickEvent(handlers.onInvertSelection);
-        
-        leftSide.createEl('button', { 
-            text: '🔀 Синтезировать', 
-            cls: 'mod-cta',
-            disabled: selectedCount < 2 
-        }).onClickEvent(handlers.onSynthesizeSelected);
-
-
-        leftSide.createEl('button', { text: '✅ Принять все' }).onClickEvent(handlers.onAcceptAll);
-        leftSide.createEl('button', { text: '🗑️ Удалить', cls: 'mod-warning' }).onClickEvent(handlers.onDeleteSelected);
-
         const rightSide = bulkButtons.createDiv('vnb-bulk-group');
-        const suggestionToggle = new Setting(rightSide)
-            .setName('Только с предложениями AI')
-            .addToggle(t => {
-                t.setValue(state.showOnlyWithSuggestions);
-                t.onChange(val => onStateChange('showOnlyWithSuggestions', val));
-            });
-        suggestionToggle.nameEl.setAttr('aria-label', 'Показывает только файлы, для которых AI предложил папку для перемещения');
+
+        if (isClusterGrid) {
+            if (unnamedCount > 0) {
+                leftSide.createEl('button', {
+                    text: `✨ Назвать пустые (${unnamedCount})`,
+                    cls: 'vnb-cluster-action-btn',
+                }).onClickEvent(() => handlers.onRenameClusters(true));
+            }
+            if (displayedCount > 0) {
+                leftSide.createEl('button', {
+                    text: unnamedCount === displayedCount ? 'Переименовать все (AI)' : '✨ Переименовать все',
+                }).onClickEvent(() => handlers.onRenameClusters(false));
+            }
+        } else {
+            if (state.clusterFilterId !== 'all') {
+                leftSide.createEl('button', { text: '← К Кластерам' }).onClickEvent(handlers.onClearClusterFilter);
+            }
+
+            leftSide.createEl('button', { text: 'Выделить все' }).onClickEvent(handlers.onSelectAll);
+            leftSide.createEl('button', { text: 'Инвертировать' }).onClickEvent(handlers.onInvertSelection);
+
+            leftSide.createEl('button', {
+                text: '🔀 Синтезировать',
+                cls: 'mod-cta',
+                disabled: selectedCount < 2
+            }).onClickEvent(handlers.onSynthesizeSelected);
+
+            leftSide.createEl('button', { text: '✅ Принять все' }).onClickEvent(handlers.onAcceptAll);
+            leftSide.createEl('button', { text: '🗑️ Удалить', cls: 'mod-warning' }).onClickEvent(handlers.onDeleteSelected);
+
+            const suggestionToggle = new Setting(rightSide)
+                .setName('Только с предложениями AI')
+                .addToggle(t => {
+                    t.setValue(state.showOnlyWithSuggestions);
+                    t.onChange(val => onStateChange('showOnlyWithSuggestions', val));
+                });
+            suggestionToggle.nameEl.setAttr('aria-label', 'Показывает только файлы, для которых AI предложил папку для перемещения');
+        }
 
         new Setting(rightSide).addButton(btn => btn
             .setIcon('refresh-cw')
@@ -187,26 +208,32 @@ export class BrowserRenderer {
             .onClick(handlers.onRefresh)
         );
     }
-    
+
     public renderClusterCard(
         clusterGroup: ClusterGroup,
-        onClusterClick: (clusterId: number) => void
+        onClusterClick: (clusterId: number) => void,
+        isUnnamed: boolean = false
     ) {
-        const card = this.grid.createDiv({ cls: 'vnb-cluster-card' });
+        const card = this.grid.createDiv({ cls: `vnb-cluster-card${isUnnamed ? ' is-unnamed' : ''}` });
         card.onClickEvent(() => onClusterClick(clusterGroup.id));
-        
-        card.createEl('h3', { text: clusterGroup.name }); 
-        card.createEl('p', { text: `Найдено ${clusterGroup.count} заметок`, cls: 'vnb-cluster-count' });
-        
+
+        const top = card.createDiv('vnb-cluster-card-top');
+        top.createEl('h3', { text: clusterGroup.name });
+        top.createEl('p', { text: `Заметок: ${clusterGroup.count}`, cls: 'vnb-cluster-count' });
+
         if (clusterGroup.topTerms && clusterGroup.topTerms.length > 0) {
             const termsEl = card.createDiv('vnb-cluster-terms');
             termsEl.createEl('span', { text: 'Ключевые слова: ', cls: 'vnb-meta-label' });
             clusterGroup.topTerms.forEach(term => {
-                 termsEl.createEl('span', { text: term, cls: 'vnb-tag' });
+                termsEl.createEl('span', { text: term, cls: 'vnb-tag' });
             });
         }
-        
-        card.createEl('button', { text: 'Показать заметки', cls: 'mod-cta' });
+
+        const openBtn = card.createEl('button', { text: 'Открыть заметки →', cls: 'vnb-cluster-open-btn' });
+        openBtn.onClickEvent((evt) => {
+            evt.stopPropagation();
+            onClusterClick(clusterGroup.id);
+        });
     }
 
     public renderNoteCard(
