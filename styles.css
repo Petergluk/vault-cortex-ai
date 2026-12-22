@@ -485,6 +485,24 @@
     font-weight: bold;
 }
 
+.vait-embedding-status-box {
+    margin: -4px 0 14px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--background-modifier-border);
+    background: var(--background-secondary);
+    font-size: 0.88em;
+    line-height: 1.45;
+    color: var(--text-muted);
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.vait-embedding-status-box.is-warning {
+    border-color: rgba(245, 158, 11, 0.45);
+    color: var(--text-warning);
+}
+
 .vcai-missing-vector-note {
     font-size: 0.85em;
     color: var(--text-warning);

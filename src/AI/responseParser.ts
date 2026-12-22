@@ -24,6 +24,7 @@ export const AIProcessingResultSchema = z.object({
         return val ?? undefined;
     }),
     summary: z.string().nullish(),
+    suggested_title: z.string().nullish(),
     sense_id: z.string().nullish(),
 }).passthrough().refine(
     (data) => Boolean((data.file_id && data.file_id.trim()) || (data.filename && data.filename.trim())),

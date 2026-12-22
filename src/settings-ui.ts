@@ -4,7 +4,7 @@
  * @file settings-ui.ts
  * @description Renders the main settings UI, acting as a controller for different settings panes.
  * @module settings-ui
- * 
+ *
  * @changelog
  * - 3.0.1 (2025-11-19): [FIX/REGRESSION] Restored full file content, fixing an omission of styles and the ApiKeysModal class.
  * - 3.0.0 (2025-11-19): [FEATURE/UX] Replaced single API key input with a button opening a modal for multi-key management. Created ApiKeysModal.
@@ -13,7 +13,7 @@
 
 import { App, PluginSettingTab, Setting, Notice, SliderComponent, Modal, ButtonComponent } from 'obsidian';
 import VaultCortex from './main';
-import { GeminiModel, GEMINI_RATE_LIMITS, GEMINI_MODEL_OPTIONS, EMBEDDING_MODEL_OPTIONS, EmbeddingModel, ApiKeyEntry } from './settings';
+import { GeminiModel, GEMINI_RATE_LIMITS, GEMINI_MODEL_OPTIONS, EMBEDDING_MODEL_OPTIONS, EmbeddingModel, ApiKeyEntry, ThinkingLevel, isElementalGeminiModel } from './settings';
 import { getKeyRawSuccessRate, getKeyStatusBadge, maskApiKey } from './KeyManager';
 import { renderTaxonomyView, renderRubricatorView } from './settings-editors';
 import { renderMagicOrganizeView, renderPromptsView } from './settings-views';
@@ -78,24 +78,40 @@ export class VaultCortexSettingTab extends PluginSettingTab {
                 });
             });
 
-new Setting(containerEl).setName('Модель для анализа (Enrichment)').addDropdown(dd => {
-    GEMINI_MODEL_OPTIONS.forEach(opt => dd.addOption(opt.id, opt.label));
-    dd.setValue(this.plugin.settings.modelRoles.enrichment)
-        .onChange(async (value: GeminiModel) => {
-            this.plugin.settings.modelRoles.enrichment = value;
-            this.plugin.settings.requestsPerMinute = GEMINI_RATE_LIMITS[value] || 10;
-            await this.plugin.saveSettings();
-        });
-});
+new Setting(containerEl)
+    .setName('Модель для анализа')
+    .setDesc('Массовый разбор заметок: теги, резюме, тип, статус, проект и оценка качества.')
+    .addDropdown(dd => {
+        const current = this.plugin.settings.modelRoles.enrichment;
+        GEMINI_MODEL_OPTIONS.forEach(opt => dd.addOption(opt.id, opt.label));
+        if (!GEMINI_MODEL_OPTIONS.some(opt => opt.id === current)) {
+            dd.addOption(current, `${current} (Legacy)`);
+        }
+        dd.setValue(current)
+            .onChange(async (value: GeminiModel) => {
+                this.plugin.settings.modelRoles.enrichment = value;
+                this.plugin.settings.requestsPerMinute = GEMINI_RATE_LIMITS[value] || 10;
+                await this.plugin.saveSettings();
+                this.display();
+            });
+    });
 
-new Setting(containerEl).setName('Модель для синтеза (Synthesis)').addDropdown(dd => {
-    GEMINI_MODEL_OPTIONS.forEach(opt => dd.addOption(opt.id, opt.label));
-    dd.setValue(this.plugin.settings.modelRoles.synthesis)
-        .onChange(async (value: GeminiModel) => {
-            this.plugin.settings.modelRoles.synthesis = value;
-            await this.plugin.saveSettings();
-        });
-});
+new Setting(containerEl)
+    .setName('Модель для синтеза')
+    .setDesc('Структура и обобщение: словари (Шаги 2.1/2.2), склейка тегов, названия кластеров и объединение заметок.')
+    .addDropdown(dd => {
+        const current = this.plugin.settings.modelRoles.synthesis;
+        GEMINI_MODEL_OPTIONS.forEach(opt => dd.addOption(opt.id, opt.label));
+        if (!GEMINI_MODEL_OPTIONS.some(opt => opt.id === current)) {
+            dd.addOption(current, `${current} (Legacy)`);
+        }
+        dd.setValue(current)
+            .onChange(async (value: GeminiModel) => {
+                this.plugin.settings.modelRoles.synthesis = value;
+                await this.plugin.saveSettings();
+                this.display();
+            });
+    });
 
         new Setting(containerEl)
             .setName('✨ Автоматический Порядок (Auto-Pilot)')
@@ -112,34 +128,83 @@ new Setting(containerEl).setName('Модель для синтеза (Synthesis)
         advancedDetails.createEl('h4', { text: 'Модели и лимиты' });
         rpmSetting = new Setting(advancedDetails).setName('Запросов в минуту (RPM)').addSlider(slider => slider.setLimits(1, 60, 1).setValue(this.plugin.settings.requestsPerMinute).setDynamicTooltip()
             .onChange(async (value) => { this.plugin.settings.requestsPerMinute = value; await this.plugin.saveSettings(); }));
+        const showEnrichSampling = !isElementalGeminiModel(this.plugin.settings.modelRoles.enrichment);
+        const showSynthSampling = !isElementalGeminiModel(this.plugin.settings.modelRoles.synthesis);
+
         new Setting(advancedDetails).setName('Макс. токенов ответа (анализ)').addText(text => text.setValue(String(this.plugin.settings.enrichmentGenerationConfig.maxOutputTokens))
             .onChange(async (value) => { this.plugin.settings.enrichmentGenerationConfig.maxOutputTokens = Number(value) || 8192; await this.plugin.saveSettings(); }));
-        new Setting(advancedDetails).setName('Температура (анализ)').setDesc('От 0 до 2. 1.0 - рекомендовано. Меньше - точнее, больше - "креативнее".').addSlider(slider => slider.setLimits(0, 2, 0.1).setValue(this.plugin.settings.enrichmentGenerationConfig.temperature ?? 0.5).setDynamicTooltip()
-            .onChange(async (value) => { this.plugin.settings.enrichmentGenerationConfig.temperature = value; await this.plugin.saveSettings(); }));
-        new Setting(advancedDetails).setName('Top P (анализ)').addSlider(slider => slider.setLimits(0, 1, 0.05).setValue(this.plugin.settings.enrichmentGenerationConfig.topP ?? 0.95).setDynamicTooltip()
-            .onChange(async (value) => { this.plugin.settings.enrichmentGenerationConfig.topP = value; await this.plugin.saveSettings(); }));
+        new Setting(advancedDetails)
+            .setName('Уровень размышлений (анализ)')
+            .setDesc('«Авто» не отправляет thinking_level и убирает старое значение из data.json.')
+            .addDropdown(dd => dd
+                .addOption('', 'Авто (рекомендуется)')
+                .addOption('low', 'Низкий (быстрее)')
+                .addOption('medium', 'Средний')
+                .addOption('high', 'Высокий (медленнее)')
+                .setValue(this.plugin.settings.enrichmentGenerationConfig.thinking_level || '')
+                .onChange(async (value: string) => {
+                    if (!value) delete this.plugin.settings.enrichmentGenerationConfig.thinking_level;
+                    else this.plugin.settings.enrichmentGenerationConfig.thinking_level = value as ThinkingLevel;
+                    await this.plugin.saveSettings();
+                }));
+        if (showEnrichSampling) {
+            new Setting(advancedDetails).setName('Температура (анализ)').setDesc('От 0 до 2. Меньше — точнее, больше — креативнее.').addSlider(slider => slider.setLimits(0, 2, 0.1).setValue(this.plugin.settings.enrichmentGenerationConfig.temperature ?? 0.5).setDynamicTooltip()
+                .onChange(async (value) => { this.plugin.settings.enrichmentGenerationConfig.temperature = value; await this.plugin.saveSettings(); }));
+            new Setting(advancedDetails).setName('Top P (анализ)').addSlider(slider => slider.setLimits(0, 1, 0.05).setValue(this.plugin.settings.enrichmentGenerationConfig.topP ?? 0.95).setDynamicTooltip()
+                .onChange(async (value) => { this.plugin.settings.enrichmentGenerationConfig.topP = value; await this.plugin.saveSettings(); }));
+        }
 
-        new Setting(advancedDetails).setName('Макс. токенов ответа (синтез)').setDesc('Для дедупликации словарей безопасно ограничивается 16 384 токенами, чтобы снизить риск таймаутов.').addText(text => text.setValue(String(this.plugin.settings.synthesisGenerationConfig.maxOutputTokens))
+        new Setting(advancedDetails).setName('Макс. токенов ответа (синтез)').setDesc('Для дедупликации словарей ограничивается 16 384 токенами, чтобы снизить риск таймаутов.').addText(text => text.setValue(String(this.plugin.settings.synthesisGenerationConfig.maxOutputTokens))
             .onChange(async (value) => { this.plugin.settings.synthesisGenerationConfig.maxOutputTokens = Number(value) || 8192; await this.plugin.saveSettings(); }));
-        new Setting(advancedDetails).setName('Температура (синтез)').setDesc('Для Gemini Helium / Gemini 4 параметры temperature и topP автоматически пропускаются.').addSlider(slider => slider.setLimits(0, 2, 0.1).setValue(this.plugin.settings.synthesisGenerationConfig.temperature ?? 0.7).setDynamicTooltip()
-            .onChange(async (value) => { this.plugin.settings.synthesisGenerationConfig.temperature = value; await this.plugin.saveSettings(); }));
-        new Setting(advancedDetails).setName('Top P (синтез)').addSlider(slider => slider.setLimits(0, 1, 0.05).setValue(this.plugin.settings.synthesisGenerationConfig.topP ?? 0.95).setDynamicTooltip()
-            .onChange(async (value) => { this.plugin.settings.synthesisGenerationConfig.topP = value; await this.plugin.saveSettings(); }));
-        const embSetting = new Setting(advancedDetails).setName('Модель для эмбеддингов (Sense_ID)').setDesc('При смене модели эмбеддингов пересчитайте Sense_ID, чтобы векторы были в одном пространстве. Загружаю счётчик векторов...').addDropdown(dd => {
-            EMBEDDING_MODEL_OPTIONS.forEach(opt => dd.addOption(opt.id, opt.label));
-            dd.setValue(this.plugin.settings.embeddingModel)
-                .onChange(async (value: EmbeddingModel) => { this.plugin.settings.embeddingModel = value; await this.plugin.saveSettings(); });
-        });
+        new Setting(advancedDetails)
+            .setName('Уровень размышлений (синтез)')
+            .setDesc('«Авто» не отправляет thinking_level и убирает старое значение из data.json.')
+            .addDropdown(dd => dd
+                .addOption('', 'Авто (рекомендуется)')
+                .addOption('low', 'Низкий (быстрее)')
+                .addOption('medium', 'Средний')
+                .addOption('high', 'Высокий (медленнее)')
+                .setValue(this.plugin.settings.synthesisGenerationConfig.thinking_level || '')
+                .onChange(async (value: string) => {
+                    if (!value) delete this.plugin.settings.synthesisGenerationConfig.thinking_level;
+                    else this.plugin.settings.synthesisGenerationConfig.thinking_level = value as ThinkingLevel;
+                    await this.plugin.saveSettings();
+                }));
+        if (showSynthSampling) {
+            new Setting(advancedDetails).setName('Температура (синтез)').addSlider(slider => slider.setLimits(0, 2, 0.1).setValue(this.plugin.settings.synthesisGenerationConfig.temperature ?? 0.7).setDynamicTooltip()
+                .onChange(async (value) => { this.plugin.settings.synthesisGenerationConfig.temperature = value; await this.plugin.saveSettings(); }));
+            new Setting(advancedDetails).setName('Top P (синтез)').addSlider(slider => slider.setLimits(0, 1, 0.05).setValue(this.plugin.settings.synthesisGenerationConfig.topP ?? 0.95).setDynamicTooltip()
+                .onChange(async (value) => { this.plugin.settings.synthesisGenerationConfig.topP = value; await this.plugin.saveSettings(); }));
+        }
+        new Setting(advancedDetails)
+            .setName('Модель для эмбеддингов (Sense ID)')
+            .setDesc('При смене модели пересчитайте Sense ID, чтобы векторы были в одном пространстве.')
+            .addDropdown(dd => {
+                EMBEDDING_MODEL_OPTIONS.forEach(opt => dd.addOption(opt.id, opt.label));
+                dd.setValue(this.plugin.settings.embeddingModel)
+                    .onChange(async (value: EmbeddingModel) => { this.plugin.settings.embeddingModel = value; await this.plugin.saveSettings(); });
+            });
+        const embStatusBox = advancedDetails.createDiv({ cls: 'vait-embedding-status-box', text: 'Загружаю статистику векторов...' });
         this.plugin.indexer.getEmbeddingStats().then((embStats) => {
-            const warn = embStats.missingVectors > 0 ? ` ⚠️ Без вектора при наличии sense_id: ${embStats.missingVectors}.` : '';
-            embSetting.setDesc(`Векторов в базе: ${embStats.withVector} из ${embStats.totalFiles} заметок.${warn} При смене модели пересчитайте Sense_ID, чтобы векторы были в одном пространстве.`);
-        }).catch(() => {});
+            const warn = embStats.missingVectors > 0
+                ? ` · ⚠️ Без вектора при наличии sense_id: ${embStats.missingVectors} (нажмите «Шаг 1.5» в Magic Organize)`
+                : ' · Все ярлыки sense_id обеспечены векторами.';
+            embStatusBox.setText(`Векторов в базе: ${embStats.withVector} из ${embStats.totalFiles} заметок${warn}`);
+            if (embStats.missingVectors > 0) embStatusBox.addClass('is-warning');
+        }).catch(() => { embStatusBox.setText('Не удалось прочитать статистику векторов.'); });
 
         advancedDetails.createEl('h4', { text: 'Обработка' });
         new Setting(advancedDetails).setName('Макс. размер пакета (символы)').addText(text => text.setValue(String(this.plugin.settings.maxBatchSizeInChars)).onChange(async (value) => { this.plugin.settings.maxBatchSizeInChars = Number(value) || 180000; await this.plugin.saveSettings(); }));
         new Setting(advancedDetails).setName('Использовать словари при анализе').addToggle(toggle => toggle.setValue(this.plugin.settings.useTaxonomyInAnalysis).onChange(async (value) => { this.plugin.settings.useTaxonomyInAnalysis = value; await this.plugin.saveSettings(); }));
         new Setting(advancedDetails).setName('Включать подпапки при анализе').addToggle(toggle => toggle.setValue(this.plugin.settings.analyzeSubfolders).onChange(async (value) => { this.plugin.settings.analyzeSubfolders = value; await this.plugin.saveSettings(); }));
         new Setting(advancedDetails).setName('Пропускать обработанные файлы').addToggle(toggle => toggle.setValue(this.plugin.settings.skipProcessedFiles).onChange(async (value) => { this.plugin.settings.skipProcessedFiles = value; await this.plugin.saveSettings(); }));
+        new Setting(advancedDetails)
+            .setName('Генерировать заголовки заметок')
+            .setDesc('Для импорта (например, из Facebook), где вместо заголовка — первая строка. Заголовок приходит в том же запросе (0 лишних вызовов API), старое имя сохраняется в original_title, ссылки Obsidian обновляет сам.')
+            .addToggle(toggle => toggle.setValue(Boolean(this.plugin.settings.generateAiTitles)).onChange(async (value) => {
+                this.plugin.settings.generateAiTitles = value;
+                await this.plugin.saveSettings();
+            }));
         new Setting(advancedDetails).setName('Минимальный размер файла').addText(text => text.setValue(String(this.plugin.settings.minFileSize)).onChange(async (value) => { this.plugin.settings.minFileSize = Number(value) || 0; await this.plugin.saveSettings(); }));
         new Setting(advancedDetails).setName('Исключенные папки').addTextArea(text => text.setValue(this.plugin.settings.excludeFolders.join(', ')).onChange(async (value) => { this.plugin.settings.excludeFolders = value.split(',').map(f => f.trim()).filter(Boolean); await this.plugin.saveSettings(); }));
         new Setting(containerEl)
@@ -149,7 +214,7 @@ new Setting(containerEl).setName('Модель для синтеза (Synthesis)
                 await this.plugin.services.cleanFilenamesInVault();
             }));
 
-        advancedDetails.createEl('h4', { text: 'Visual Browser & TF-IDF' });
+        advancedDetails.createEl('h4', { text: 'Visual Note Browser' });
         new Setting(advancedDetails).setName('Заметок на странице').addSlider(slider => slider.setLimits(10, 200, 10).setValue(this.plugin.settings.browserNotesPerPage).setDynamicTooltip().onChange(async (value) => { this.plugin.settings.browserNotesPerPage = value; await this.plugin.saveSettings(); }));
         new Setting(advancedDetails).setName('Сортировка по умолчанию').addDropdown(dropdown => dropdown
             .addOption('path', 'Путь файла').addOption('size', 'Размер').addOption('created', 'Дата создания')

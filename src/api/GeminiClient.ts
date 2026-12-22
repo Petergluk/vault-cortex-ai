@@ -43,8 +43,15 @@ export class GeminiClient {
         }
 
         const isElementalModel = modelName === 'gemini-helium' || modelName.startsWith('gemini-4-');
-        const { temperature: _ignoredTemp, topP: _ignoredTopP, ...baseGenerationConfig } = generationConfig;
-        const effectiveConfig = isElementalModel ? baseGenerationConfig : generationConfig;
+        const rawCfg = { ...generationConfig } as Record<string, unknown>;
+        if (!rawCfg.thinking_level) {
+            delete rawCfg.thinking_level;
+        }
+        if (isElementalModel) {
+            delete rawCfg.temperature;
+            delete rawCfg.topP;
+        }
+        const effectiveConfig = rawCfg;
 
         let logFilePath: string | null = null;
         if (this.settings.debugModeEnabled) {

@@ -4,7 +4,7 @@
  * @file ServiceFacade.ts
  * @description Центральный фасад для всех ключевых сервисов плагина.
  * @module ServiceFacade
- * 
+ *
  * @changelog
  * - 1.7.0 (2025-11-22): [REFACTOR] Removed the ExactDeduplicator service.
  * - 1.6.0 (2025-11-21): [FIX/CRITICAL] `runScoutingAnalysisInVault` now checks the analysis result before setting `genesisStage` to 'scouted', preventing false positives. Added confirmation dialogs for all major vault-wide operations.
@@ -148,6 +148,16 @@ export class ServiceFacade {
         // Step 2: Unification
         new Notice('🪄 Этап 2: Создаю идеальные словари (Unification)...', 5000);
         await this.metaAnalysisService.unifyAllTaxonomies();
+
+        // Pause if Step 2.1 produced terms waiting for manual review so Step 3 never wipes the table
+        const pending = this.settings.pendingTaxonomyReview;
+        const pendingTotal = pending
+            ? (pending.contentTypes?.length || 0) + (pending.statuses?.length || 0) + (pending.projects?.length || 0)
+            : 0;
+        if (pendingTotal > 0) {
+            new Notice(`⏸ Magic Organize на паузе: проверьте ${pendingTotal} терминов в таблице Шага 2.1 в дашборде, нажмите «Запустить Шаг 2.2», затем запустите Шаги 3 и 4.`, 15000);
+            return;
+        }
 
         // Step 3: Classification
         new Notice('🪄 Этап 3: Раскладываю всё по полочкам (Classification)...', 5000);

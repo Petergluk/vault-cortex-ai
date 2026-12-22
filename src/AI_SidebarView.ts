@@ -4,7 +4,7 @@
  * @file AI_SidebarView.ts
  * @description Реализует боковую панель, отображающую метаданные, предложения по рубрикации и списки похожих файлов (семантический и лексический).
  * @module AI_SidebarView
- * 
+ *
  * @changelog
  * - 1.2.0 (2025-11-20): [FEATURE/SYNC] Implemented automatic view refresh on global index updates to ensure data is always current.
  * - 1.1.3 (2025-11-18): [FIX/CRITICAL] Updated EventEmitter import to VaultCortexEventEmitter to resolve bundler conflict.
@@ -42,6 +42,7 @@ export class AISidebarView extends ItemView {
     private engine: AIEnrichmentEngine;
     private indexer: VaultIndexer;
     private events: VaultCortexEventEmitter;
+    private renderSeq: number = 0;
 
     constructor(leaf: WorkspaceLeaf, engine: AIEnrichmentEngine, indexer: VaultIndexer, events: VaultCortexEventEmitter) {
         super(leaf);
@@ -84,6 +85,7 @@ export class AISidebarView extends ItemView {
     }
 
     private async render() {
+        const seq = ++this.renderSeq;
         this.metadataContainer.empty();
         this.similarFilesContainer.empty();
 
@@ -92,20 +94,22 @@ export class AISidebarView extends ItemView {
             return;
         }
 
-        this.metadataContainer.createEl('h3', { text: this.file.basename });
-        this.metadataContainer.createEl('p', { text: `Путь: ${this.file.path}`, cls: 'vcai-file-path' });
+        const currentFile = this.file;
+        this.metadataContainer.createEl('h3', { text: currentFile.basename });
+        this.metadataContainer.createEl('p', { text: `Путь: ${currentFile.path}`, cls: 'vcai-file-path' });
 
-        const indexedFile = await this.indexer.indexFile(this.file);
+        const indexedFile = await this.indexer.indexFile(currentFile);
+        if (seq !== this.renderSeq) return;
 
         if (!indexedFile || !indexedFile.metadata) {
             this.metadataContainer.createEl('p', { text: 'Метаданные не найдены. Запустите анализ файла.' });
-            this.renderSimilarFiles(indexedFile);
+            await this.renderSimilarFiles(indexedFile, seq);
             return;
         }
 
         this.renderMetadata(indexedFile);
         this.renderSuggestions(indexedFile);
-        this.renderSimilarFiles(indexedFile);
+        await this.renderSimilarFiles(indexedFile, seq);
     }
 
     private renderMetadata(indexedFile: IndexedFile) {
@@ -149,7 +153,9 @@ export class AISidebarView extends ItemView {
         }
     }
 
-    private async renderSimilarFiles(indexedFile: IndexedFile | null) {
+    private async renderSimilarFiles(indexedFile: IndexedFile | null, seq: number = this.renderSeq) {
+        if (seq !== this.renderSeq) return;
+        this.similarFilesContainer.empty();
         this.similarFilesContainer.createEl('h3', { text: '🔍 Похожие Заметки (Динамический Контекст)' });
 
         const semanticSearch = this.similarFilesContainer.createDiv('vcai-search-group');
@@ -163,8 +169,10 @@ export class AISidebarView extends ItemView {
             const plainSenseId = this.indexer.extractPlainSenseId(indexedFile.metadata.sense_id);
             if (plainSenseId) {
                 const semanticFiles = await this.indexer.findSimilarFiles(plainSenseId, 0.75, 5);
+                if (seq !== this.renderSeq) return;
                 if (semanticFiles.length === 0 && !this.indexer.hasEmbedding(plainSenseId)) {
                     const stats = await this.indexer.getEmbeddingStats();
+                    if (seq !== this.renderSeq) return;
                     semanticSearch.createEl('p', {
                         text: `Вектор для этого sense_id отсутствует в локальном индексе (векторов в базе: ${stats.withVector} из ${stats.totalFiles}). Запустите «Шаг 1.5» в Magic Organize.`,
                         cls: 'vcai-missing-vector-note',

@@ -4,7 +4,7 @@
  * @file engine.ts
  * @description Ядро AI-обработки. Взаимодействует с Gemini API для анализа и обогащения заметок.
  * @module engine
- * 
+ *
  * @changelog
  * - 16.1.0 (2025-11-21): [FIX/CRITICAL] Strengthened the processed file check in `_filterFiles` to require a full set of metadata (`summary`, `content_type`, `status`), preventing premature completion of Genesis Stage I. `analyzeFiles` now returns a success count.
  * - 16.0.0 (2025-11-19): [FEATURE/RELIABILITY] Integrated with KeyManager for API key rotation and failover. On key-related errors (429, 403), the engine now immediately retries with the next key.
@@ -23,6 +23,7 @@ import { ProcessingDashboardView, DashboardStats } from './dashboard';
 import { AIProcessingStrategy, FileWithContent, TextAnalyzerStrategy, CategorizerStrategy } from './AI/strategies';
 import { KeyManager } from './KeyManager';
 import { AIProcessingResult, parseBatchResponse as sharedParseBatchResponse, normalizePathForMatch } from './AI/responseParser';
+import { cleanFilenameStem } from './utils/filenameCleaner';
 
 // Response schema and balanced-brace parser moved to ./AI/responseParser.ts
 
@@ -373,7 +374,7 @@ export class AIEnrichmentEngine {
 
     private async updateFile(file: TFile, result: AIProcessingResult, modelUsed: string): Promise<void> {
         try {
-            const { filename, file_id, ...dataFromApi } = result;
+            const { filename, file_id, suggested_title, ...dataFromApi } = result;
             const newTags = this.indexer.normalizeTags(dataFromApi.tags) || [];
 
             // Strip nulls to satisfy Partial<FileMetadata> which expects undefined
@@ -402,14 +403,51 @@ export class AIEnrichmentEngine {
                 if (mergedTags.size > 0) fm.tags = Array.from(mergedTags); else delete fm.tags;
                 const { tags: _ignoredTags, ...restData } = dataToSave;
                 delete fm.filename; delete fm.file_id; delete fm.sense_id_plain; delete fm.embedding;
+                if (this.settings.generateAiTitles && suggested_title && !fm.original_title) {
+                    fm.original_title = file.basename;
+                }
                 Object.assign(fm, restData);
                 fm.processed_date = new Date().toISOString().slice(0, 10);
                 fm.ai_model = modelUsed;
             });
-            await this.indexer.updateFileIndexAfterAI(file, embeddingVector, dataToSave);
+            let targetFile = file;
+            if (this.settings.generateAiTitles && typeof suggested_title === 'string' && suggested_title.trim().length > 0) {
+                targetFile = await this.maybeRenameWithSuggestedTitle(file, suggested_title);
+            }
+            await this.indexer.updateFileIndexAfterAI(targetFile, embeddingVector, dataToSave);
         } catch (e) {
             const err = e as Error;
             Logger.error(`Не удалось обновить метаданные для ${file.path}: name=${err?.name} msg=${err?.message} stack=${err?.stack?.slice(0, 300)}`);
+        }
+    }
+
+    private async maybeRenameWithSuggestedTitle(file: TFile, rawTitle: string): Promise<TFile> {
+        const cleanedStem = cleanFilenameStem(rawTitle).slice(0, 90).trim();
+        if (!cleanedStem || cleanedStem === 'note' || cleanedStem === file.basename) {
+            return file;
+        }
+        const dir = file.parent && file.parent.path !== '/' ? `${file.parent.path}/` : '';
+        const existingLower = new Set(
+            this.app.vault.getMarkdownFiles().map(f => f.path.normalize('NFC').toLowerCase())
+        );
+        const oldKey = file.path.normalize('NFC').toLowerCase();
+        let candidateStem = cleanedStem;
+        let candidatePath = `${dir}${candidateStem}.md`;
+        if (candidatePath.normalize('NFC').toLowerCase() !== oldKey && existingLower.has(candidatePath.normalize('NFC').toLowerCase())) {
+            let suffix = 2;
+            while (existingLower.has(`${dir}${cleanedStem} (${suffix}).md`.normalize('NFC').toLowerCase())) {
+                suffix++;
+            }
+            candidateStem = `${cleanedStem} (${suffix})`;
+            candidatePath = `${dir}${candidateStem}.md`;
+        }
+        try {
+            await this.app.fileManager.renameFile(file, candidatePath);
+            Logger.info(`[TitleGen] Переименован: ${file.path} → ${candidatePath}`);
+            return file;
+        } catch (err) {
+            Logger.warn(`[TitleGen] Не удалось переименовать ${file.path} → ${candidatePath}: ${(err as Error)?.message}`);
+            return file;
         }
     }
 
