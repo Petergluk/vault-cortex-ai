@@ -392,7 +392,7 @@ export class AIEnrichmentEngine {
                 embeddingVector = await this.getSemanticEmbedding(content);
                 if (embeddingVector) {
                     const plainSenseId = `sid-${this.calculateHash(content)}`;
-                    dataToSave.sense_id = `[🔍 ${plainSenseId}](obsidian://vault-cortex-ai?action=similar&sense_id=${plainSenseId})`;
+                    dataToSave.sense_id = `[🔍 ${plainSenseId}](obsidian://vault-cortex-ai?cmd=similar&sense_id=${plainSenseId})`;
                 }
             }
             await this.app.fileManager.processFrontMatter(file, (fm) => {

@@ -22,9 +22,17 @@ export async function renderMagicOrganizeView(tab: VaultCortexSettingTab, contai
     containerEl.createEl('p', { text: 'Нажмите одну кнопку, чтобы ИИ проанализировал хранилище, создал словари и привел всё к единому стандарту смыслов.' });
 
     const stats = await tab.plugin.indexer.getStats();
+    const embStats = await tab.plugin.indexer.getEmbeddingStats();
 
     const statusEl = containerEl.createDiv('vait-genesis-status');
-    statusEl.createEl('p', { text: `📊 В базе: ${stats.total_files} файлов. Проанализировано: ${stats.with_ai_metadata}.`, cls: `vait-status-message mod-cta` });
+    statusEl.createEl('p', { text: `📊 В базе: ${stats.total_files} файлов. Проанализировано: ${stats.with_ai_metadata}.`, cls: 'vait-status-message mod-cta' });
+    const embWarning = embStats.missingVectors > 0
+        ? ` · ⚠️ Без вектора при наличии sense_id: ${embStats.missingVectors} (нажмите «Шаг 1.5»)`
+        : '';
+    statusEl.createEl('p', {
+        text: `🧭 Векторов в базе: ${embStats.withVector} из ${embStats.totalFiles} заметок${embWarning}`,
+        cls: embStats.missingVectors > 0 ? 'vait-status-message mod-warning' : 'vait-status-message',
+    });
 
     new Setting(containerEl).setName('Навести Порядок (Всё сразу)').setDesc('Запустит фоновый процесс: Разведка -> Унификация -> Финальная классификация -> Кластеризация.')
         .addButton(btn => btn.setButtonText('✨ Сделать Красиво!').setCta()
@@ -44,7 +52,7 @@ export async function renderMagicOrganizeView(tab: VaultCortexSettingTab, contai
             await tab.plugin.services.runScoutingAnalysisInVault();
         }));
 
-    new Setting(containerEl).setName('Шаг 1.5: Восстановить эмбеддинги (Sense_ID)').setDesc('Генерирует отпечатки Sense_ID только для файлов, где уже есть саммари, чтобы не тратить дорогие токены Flash снова.')
+    new Setting(containerEl).setName('Шаг 1.5: Восстановить эмбеддинги (Sense_ID)').setDesc('Досчитывает векторы для файлов с метаданными без sense_id И для файлов, у которых есть ярлык sense_id, но сам вектор отсутствует в кэше. Токены Flash не тратятся.')
         .addButton(btn => btn.setButtonText('▶️ Сгенерировать').onClick(async () => {
             await tab.plugin.services.generateMissingEmbeddings();
         }));

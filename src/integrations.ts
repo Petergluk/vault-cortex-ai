@@ -57,12 +57,18 @@ export function registerIntegrationEvents(plugin: VaultCortex) {
     });
 
     plugin.registerObsidianProtocolHandler("vault-cortex-ai", async (params) => {
-        if (params.action === 'similar' && params.sense_id) {
+        // Obsidian reserves params.action for the handler name ("vault-cortex-ai") and overwrites ?action=similar.
+        const requestedCmd = params.cmd || params.op || params.action;
+        const isSimilarRequest = Boolean(params.sense_id) && (
+            requestedCmd === 'similar' ||
+            requestedCmd === 'vault-cortex-ai'
+        );
+        if (isSimilarRequest && params.sense_id) {
             const activeFile = plugin.app.workspace.getActiveFile();
             const sourceFileName = activeFile ? activeFile.basename : params.sense_id;
             await plugin.showSimilarFilesInBrowser(sourceFileName, params.sense_id);
         } else {
-            new Notice(`Неизвестное действие для Vault Cortex AI: ${params.action}`);
+            new Notice(`Неизвестное действие для Vault Cortex AI: ${requestedCmd || 'не указано'}`);
         }
     });
 

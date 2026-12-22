@@ -163,7 +163,15 @@ export class AISidebarView extends ItemView {
             const plainSenseId = this.indexer.extractPlainSenseId(indexedFile.metadata.sense_id);
             if (plainSenseId) {
                 const semanticFiles = await this.indexer.findSimilarFiles(plainSenseId, 0.75, 5);
-                this.renderSimilarFilesList(semanticSearch, semanticFiles, 'semantic');
+                if (semanticFiles.length === 0 && !this.indexer.hasEmbedding(plainSenseId)) {
+                    const stats = await this.indexer.getEmbeddingStats();
+                    semanticSearch.createEl('p', {
+                        text: `Вектор для этого sense_id отсутствует в локальном индексе (векторов в базе: ${stats.withVector} из ${stats.totalFiles}). Запустите «Шаг 1.5» в Magic Organize.`,
+                        cls: 'vcai-missing-vector-note',
+                    });
+                } else {
+                    this.renderSimilarFilesList(semanticSearch, semanticFiles, 'semantic');
+                }
             } else {
                 semanticSearch.createEl('p', { text: 'Sense ID некорректен для поиска.' });
             }

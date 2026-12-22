@@ -204,7 +204,15 @@ export default class VaultCortex extends Plugin {
         try {
             const similarFiles = await this.services.indexer.findSimilarFiles(senseId);
             notice.hide();
-            if (similarFiles.length === 0) { new Notice('Похожие файлы не найдены.'); return; }
+            if (similarFiles.length === 0) {
+                if (!this.services.indexer.hasEmbedding(senseId)) {
+                    const stats = await this.services.indexer.getEmbeddingStats();
+                    new Notice(`В локальном индексе нет вектора для этого sense_id (векторов в базе: ${stats.withVector} из ${stats.totalFiles}). Запустите «Шаг 1.5» в настройках Magic Organize.`, 8000);
+                } else {
+                    new Notice('Похожие файлы не найдены.');
+                }
+                return;
+            }
             await this.openVisualBrowser(null, true);
             const view = this.app.workspace.getLeavesOfType(VIEW_TYPE_VISUAL_BROWSER)[0]?.view;
             if (view instanceof VisualNoteBrowser) { await view.displaySimilarFiles(sourceFileName, similarFiles); }
@@ -236,7 +244,14 @@ export default class VaultCortex extends Plugin {
             const similarFiles = await this.services.indexer.findSimilarFiles(plainSenseId);
             notice.hide();
             if (cancelled) { new Notice('Поиск отменён.'); return; }
-            if (similarFiles.length === 0) { new Notice('Похожие файлы не найдены.'); } else { new SimilarFilesModal(this.app, activeFile.basename, similarFiles, 'семантически похожие').open(); }
+            if (similarFiles.length === 0) {
+                if (!this.services.indexer.hasEmbedding(plainSenseId)) {
+                    const stats = await this.services.indexer.getEmbeddingStats();
+                    new Notice(`В локальном индексе нет вектора для этого sense_id (векторов в базе: ${stats.withVector} из ${stats.totalFiles}). Запустите «Шаг 1.5» в настройках Magic Organize.`, 8000);
+                } else {
+                    new Notice('Похожие файлы не найдены.');
+                }
+            } else { new SimilarFilesModal(this.app, activeFile.basename, similarFiles, 'семантически похожие').open(); }
         } catch (error) {
             notice.hide();
             if (cancelled) { new Notice('Поиск отменён.'); return; }

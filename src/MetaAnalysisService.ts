@@ -113,13 +113,17 @@ export class MetaAnalysisService {
 
             const { system_prompt, user_prompt_template } = getDeduplicationPrompts(translatedField, Array.from(rawTermCounts.keys()), targetField);
 
+            const dedupConfig = {
+                ...this.settings.synthesisGenerationConfig,
+                maxOutputTokens: Math.min(Number(this.settings.synthesisGenerationConfig.maxOutputTokens) || 8192, 16384),
+            };
             const { responseText } = await this.engine.callGeminiAPI(
                 `${system_prompt}\n\n${user_prompt_template}`,
                 modelToUse,
                 [],
                 'meta_analysis_dedup',
-                this.settings.synthesisGenerationConfig,
-                60000,
+                dedupConfig,
+                90000,
                 {
                     maxRetries: 5,
                     baseDelayMs: 5000,

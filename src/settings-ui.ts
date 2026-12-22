@@ -119,17 +119,21 @@ new Setting(containerEl).setName('Модель для синтеза (Synthesis)
         new Setting(advancedDetails).setName('Top P (анализ)').addSlider(slider => slider.setLimits(0, 1, 0.05).setValue(this.plugin.settings.enrichmentGenerationConfig.topP ?? 0.95).setDynamicTooltip()
             .onChange(async (value) => { this.plugin.settings.enrichmentGenerationConfig.topP = value; await this.plugin.saveSettings(); }));
 
-        new Setting(advancedDetails).setName('Макс. токенов ответа (синтез)').addText(text => text.setValue(String(this.plugin.settings.synthesisGenerationConfig.maxOutputTokens))
+        new Setting(advancedDetails).setName('Макс. токенов ответа (синтез)').setDesc('Для дедупликации словарей безопасно ограничивается 16 384 токенами, чтобы снизить риск таймаутов.').addText(text => text.setValue(String(this.plugin.settings.synthesisGenerationConfig.maxOutputTokens))
             .onChange(async (value) => { this.plugin.settings.synthesisGenerationConfig.maxOutputTokens = Number(value) || 8192; await this.plugin.saveSettings(); }));
         new Setting(advancedDetails).setName('Температура (синтез)').setDesc('Для Gemini Helium / Gemini 4 параметры temperature и topP автоматически пропускаются.').addSlider(slider => slider.setLimits(0, 2, 0.1).setValue(this.plugin.settings.synthesisGenerationConfig.temperature ?? 0.7).setDynamicTooltip()
             .onChange(async (value) => { this.plugin.settings.synthesisGenerationConfig.temperature = value; await this.plugin.saveSettings(); }));
         new Setting(advancedDetails).setName('Top P (синтез)').addSlider(slider => slider.setLimits(0, 1, 0.05).setValue(this.plugin.settings.synthesisGenerationConfig.topP ?? 0.95).setDynamicTooltip()
             .onChange(async (value) => { this.plugin.settings.synthesisGenerationConfig.topP = value; await this.plugin.saveSettings(); }));
-        new Setting(advancedDetails).setName('Модель для эмбеддингов (Sense_ID)').setDesc('При смене модели эмбеддингов пересчитайте Sense_ID, чтобы векторы были в одном пространстве.').addDropdown(dd => {
+        const embSetting = new Setting(advancedDetails).setName('Модель для эмбеддингов (Sense_ID)').setDesc('При смене модели эмбеддингов пересчитайте Sense_ID, чтобы векторы были в одном пространстве. Загружаю счётчик векторов...').addDropdown(dd => {
             EMBEDDING_MODEL_OPTIONS.forEach(opt => dd.addOption(opt.id, opt.label));
             dd.setValue(this.plugin.settings.embeddingModel)
                 .onChange(async (value: EmbeddingModel) => { this.plugin.settings.embeddingModel = value; await this.plugin.saveSettings(); });
         });
+        this.plugin.indexer.getEmbeddingStats().then((embStats) => {
+            const warn = embStats.missingVectors > 0 ? ` ⚠️ Без вектора при наличии sense_id: ${embStats.missingVectors}.` : '';
+            embSetting.setDesc(`Векторов в базе: ${embStats.withVector} из ${embStats.totalFiles} заметок.${warn} При смене модели пересчитайте Sense_ID, чтобы векторы были в одном пространстве.`);
+        }).catch(() => {});
 
         advancedDetails.createEl('h4', { text: 'Обработка' });
         new Setting(advancedDetails).setName('Макс. размер пакета (символы)').addText(text => text.setValue(String(this.plugin.settings.maxBatchSizeInChars)).onChange(async (value) => { this.plugin.settings.maxBatchSizeInChars = Number(value) || 180000; await this.plugin.saveSettings(); }));

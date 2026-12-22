@@ -17,6 +17,8 @@ import { SortField } from './browser/types';
 
 export type GeminiModel =
     | 'gemini-helium'
+    | 'gemini-3.8-flash'
+    | 'gemini-3.5-flash'
     | 'gemini-3.5-flash-lite'
     | 'gemini-4-hydrogen'
     | 'gemini-4-neon'
@@ -40,7 +42,9 @@ export interface ModelOption<T extends string = string> {
 }
 
 export const GEMINI_MODEL_OPTIONS: ModelOption<GeminiModel>[] = [
-    { id: 'gemini-helium', label: 'Gemini Helium (Рекомендуется · $1.50/$7.50 · Free)' },
+    { id: 'gemini-helium', label: 'Gemini Helium ($1.50/$7.50 · Free)' },
+    { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Акция $0.75/$3.75 до 31.12.26, далее $1.50/$7.50)' },
+    { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash ($1.50/$9.00 · Batch 50% off)' },
     { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Эконом · $0.30/$2.50 · Free)' },
     { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen ($1.50/$7.50 · Free)' },
     { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Сложный синтез · $3/$15 · Paid)' },
@@ -60,6 +64,8 @@ export const EMBEDDING_MODEL_OPTIONS: ModelOption<EmbeddingModel>[] = [
 
 export const GEMINI_RATE_LIMITS: Record<GeminiModel, number> = {
     'gemini-helium': 10,
+    'gemini-3.8-flash': 10,
+    'gemini-3.5-flash': 10,
     'gemini-3.5-flash-lite': 15,
     'gemini-4-hydrogen': 10,
     'gemini-4-neon': 5,

@@ -292,8 +292,8 @@ export class ServiceFacade {
     public async generateMissingEmbeddings() {
         const confirmed = await UXDialogs.confirm(
             this.app,
-            'Генерация недостающих Sense_ID',
-            `Запустить генерацию эмбеддингов для файлов, у которых уже есть метаданные (summary/content_type), но нет отпечатка Sense_ID?`
+            'Восстановление эмбеддингов (Sense_ID)',
+            `Запустить генерацию эмбеддингов для файлов с метаданными, у которых нет sense_id или отсутствует вектор в локальном индексе (embeddings_cache.json)? Токены Flash не тратятся.`
         );
 
         if (!confirmed) return;
@@ -313,7 +313,11 @@ export class ServiceFacade {
         new Notice('Начинаю генерацию Sense_ID (эмбеддингов)... Смотрите процесс в дашборде.');
         dashboard.addLogMessage(`Начинаем сканирование ${files.length} файлов...`);
 
-        // First pass: identify files to process so we can calculate total
+        // Ensure index + embeddings cache are loaded before checking which vectors are missing
+        const embStatsBefore = await this.indexer.getEmbeddingStats();
+        dashboard.addLogMessage(`Сейчас в индексе векторов: ${embStatsBefore.withVector} из ${embStatsBefore.totalFiles} заметок (ярлыков sense_id: ${embStatsBefore.withSenseIdLink}, в кэше всего: ${embStatsBefore.totalVectorsInCache}).`);
+
+        // First pass: identify files missing either sense_id link OR actual vector in embeddings_cache.json
         const filesToProcess = files.filter(file => {
             if (this.settings.excludeFolders?.some((folder: string) => folder && (file.path.startsWith(folder + '/') || file.path.startsWith(folder)))) {
                 skippedDirectoryCount++;
@@ -321,7 +325,12 @@ export class ServiceFacade {
             }
             const cache = this.app.metadataCache.getFileCache(file);
             const fm = cache?.frontmatter;
-            return fm && fm.summary && !fm.Sense_ID && !fm.sense_id;
+            if (!fm) return false;
+            const rawSenseId = fm.sense_id || fm.Sense_ID;
+            if (rawSenseId) {
+                return !this.indexer.hasEmbedding(String(rawSenseId));
+            }
+            return Boolean(fm.summary);
         });
 
         if (filesToProcess.length === 0) {
@@ -344,7 +353,7 @@ export class ServiceFacade {
                 const embeddingVector = await this.engine.getSemanticEmbedding(content);
                 if (embeddingVector) {
                     const plainSenseId = `sid-${this.engine.calculateHash(content)}`;
-                    const formattedSenseId = `[🔍 ${plainSenseId}](obsidian://vault-cortex-ai?action=similar&sense_id=${plainSenseId})`;
+                    const formattedSenseId = `[🔍 ${plainSenseId}](obsidian://vault-cortex-ai?cmd=similar&sense_id=${plainSenseId})`;
                     await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
                         frontmatter.sense_id = formattedSenseId;
                         delete frontmatter.Sense_ID;

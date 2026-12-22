@@ -485,6 +485,13 @@
     font-weight: bold;
 }
 
+.vcai-missing-vector-note {
+    font-size: 0.85em;
+    color: var(--text-warning);
+    line-height: 1.4;
+    margin: 6px 0;
+}
+
 .vait-status-message.mod-cta {
     color: var(--interactive-accent);
     font-weight: bold;

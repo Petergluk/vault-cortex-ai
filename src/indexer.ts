@@ -397,9 +397,51 @@ export class VaultIndexer {
     async getAllIndexedFiles(): Promise<IndexedFile[]> { if (!this.index) await this.loadIndex(); return this.index?.files || []; }
     private shouldSkipFile(file: TFile): boolean { return this.settings.excludeFolders.some((folder: string) => file.path.startsWith(folder)); }
     public extractPlainSenseId(senseId: string | undefined | null): string | null {
-        if (!senseId) return null; if (senseId.startsWith('sid-')) return senseId;
-        const match = senseId.match(/\[.*?\]\(obsidian:\/\/vault-cortex-ai\?action=similar&sense_id=(sid-.*?)\)/);
+        if (!senseId) return null;
+        if (senseId.startsWith('sid-')) return senseId;
+        const match = senseId.match(/\[.*?\]\(obsidian:\/\/vault-cortex-ai\?(?:action|cmd)=similar&sense_id=(sid-[^\s&\)]+)(?:&[^)]*)?\)/);
         return match ? match[1] : null;
+    }
+
+    public hasEmbedding(senseId: string | undefined | null): boolean {
+        if (!senseId || !this.index?.embeddings) return false;
+        const plainId = this.extractPlainSenseId(senseId) || senseId;
+        const vec = this.index.embeddings[plainId];
+        return Array.isArray(vec) && vec.length > 0;
+    }
+
+    public async getEmbeddingStats(): Promise<{
+        totalFiles: number;
+        withAiMetadata: number;
+        withSenseIdLink: number;
+        withVector: number;
+        missingVectors: number;
+        totalVectorsInCache: number;
+    }> {
+        if (!this.index) await this.loadIndex();
+        const files = this.index?.files || [];
+        const embeddings = this.index?.embeddings || {};
+        let withSenseIdLink = 0;
+        let withVector = 0;
+        for (const file of files) {
+            const rawSenseId = file.metadata?.sense_id;
+            if (!rawSenseId) continue;
+            withSenseIdLink++;
+            const plainId = this.extractPlainSenseId(rawSenseId) || rawSenseId;
+            const vec = embeddings[plainId];
+            if (Array.isArray(vec) && vec.length > 0) {
+                withVector++;
+            }
+        }
+        const totalVectorsInCache = Object.values(embeddings).filter(v => Array.isArray(v) && v.length > 0).length;
+        return {
+            totalFiles: files.length,
+            withAiMetadata: this.index?.stats?.with_ai_metadata || 0,
+            withSenseIdLink,
+            withVector,
+            missingVectors: Math.max(0, withSenseIdLink - withVector),
+            totalVectorsInCache,
+        };
     }
 
     public stripYamlFrontmatter(content: string): string {
