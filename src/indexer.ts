@@ -17,6 +17,7 @@ import { App, TFile, Notice, CachedMetadata } from 'obsidian';
 import { VaultCortexSettings } from './settings';
 import { ProcessingDashboardView } from './dashboard';
 import { calculateHash as sharedCalculateHash, sleep as sharedSleep } from './utils/helpers';
+import { shouldSkipSystemPath } from './utils/promptHelpers';
 import { AsyncLock } from './utils/AsyncLock';
 import VaultCortex from './main';
 import { VaultCortexEventEmitter } from './utils/EventEmitter';
@@ -179,8 +180,10 @@ export class VaultIndexer {
 
             return { path: file.path, contentHash, size: content.length, modified: new Date(file.stat.mtime), created: new Date(file.stat.ctime), metadata, content: previewContent };
         } catch (e) {
-            if ((e as Error).name === 'YAMLParseError') { Logger.warn(`[Indexer] Пропущен файл с некорректным YAML: ${file.path}. Ошибка: ${(e as Error).message}`); return null; }
-            else { Logger.error(`[Indexer] Не удалось проиндексировать файл ${file.path}:`, e); throw e; }
+            const err = e as Error & { code?: string };
+            if (err.name === 'YAMLParseError') { Logger.warn(`[Indexer] Пропущен файл с некорректным YAML: ${file.path}. Ошибка: ${err.message}`); return null; }
+            if (err.code === 'ENOENT' || /ENOENT/i.test(err.message || '')) { Logger.warn(`[Indexer] Файл уже недоступен (пропущен): ${file.path}`); return null; }
+            Logger.error(`[Indexer] Не удалось проиндексировать файл ${file.path}:`, e); throw e;
         }
     }
 
@@ -395,7 +398,7 @@ export class VaultIndexer {
     }
 
     async getAllIndexedFiles(): Promise<IndexedFile[]> { if (!this.index) await this.loadIndex(); return this.index?.files || []; }
-    private shouldSkipFile(file: TFile): boolean { return this.settings.excludeFolders.some((folder: string) => file.path.startsWith(folder)); }
+    private shouldSkipFile(file: TFile): boolean { return shouldSkipSystemPath(file.path, this.settings.excludeFolders); }
     public extractPlainSenseId(senseId: string | undefined | null): string | null {
         if (!senseId) return null;
         if (senseId.startsWith('sid-')) return senseId;

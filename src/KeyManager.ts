@@ -96,7 +96,7 @@ export function selectBestKey(keys: ApiKeyEntry[], now: number = Date.now()): Ap
     })[0];
 }
 
-export function classifyKeyError(error: Error): 'invalid' | 'quota' | 'transient' {
+export function classifyKeyError(error: Error): 'invalid' | 'quota' | 'network' | 'transient' {
     const extra = error as Error & { status?: number | string };
     const msg = `${error?.name || ''} ${error?.message || ''} ${extra?.status || ''}`.toLowerCase();
 
@@ -116,10 +116,29 @@ export function classifyKeyError(error: Error): 'invalid' | 'quota' | 'transient
     ) {
         return 'quota';
     }
+    if (
+        msg.includes('failed to fetch') ||
+        msg.includes('networkerror') ||
+        msg.includes('econnreset') ||
+        msg.includes('etimedout') ||
+        msg.includes('aborterror') ||
+        msg.includes('aborted') ||
+        msg.includes('timeout') ||
+        msg.includes('unavailable') ||
+        msg.includes('high demand') ||
+        msg.includes('overloaded') ||
+        msg.includes('deadline') ||
+        /(500|502|503|504)/.test(msg)
+    ) {
+        return 'network';
+    }
     return 'transient';
 }
 
 export class KeyManager {
+    private lastPoolSignature: string = '';
+    private lastPoolLogAt: number = 0;
+
     constructor(
         private settings: VaultCortexSettings,
         private saveSettings: () => Promise<void>
@@ -127,6 +146,7 @@ export class KeyManager {
 
     public async getNextKey(): Promise<ApiKeyEntry> {
         if (this.settings.debugModeEnabled) {
+            const now = Date.now();
             const summary = this.settings.apiKeys.map(k => ({
                 name: k.name,
                 key: maskApiKey(k.key),
@@ -135,11 +155,19 @@ export class KeyManager {
                 err: k.failureCount,
                 streak: k.consecutiveFailures || 0,
                 rate: getKeyRawSuccessRate(k),
-                cooldownLeftSec: k.cooldownUntil && k.cooldownUntil > Date.now()
-                    ? Math.ceil((k.cooldownUntil - Date.now()) / 1000)
+                cooldownLeftSec: k.cooldownUntil && k.cooldownUntil > now
+                    ? Math.ceil((k.cooldownUntil - now) / 1000)
                     : 0,
             }));
-            Logger.info('[KeyManager] Keys pool:', JSON.stringify(summary));
+            const signature = JSON.stringify(summary.map(({ cooldownLeftSec, ...rest }) => ({
+                ...rest,
+                cooling: cooldownLeftSec > 0,
+            })));
+            if (signature !== this.lastPoolSignature || now - this.lastPoolLogAt >= 60_000) {
+                this.lastPoolSignature = signature;
+                this.lastPoolLogAt = now;
+                Logger.info('[KeyManager] Keys pool:', JSON.stringify(summary));
+            }
         }
 
         const keyToUse = selectBestKey(this.settings.apiKeys, Date.now());
@@ -173,12 +201,17 @@ export class KeyManager {
         if (!key) return;
 
         const now = Date.now();
+        const kind = classifyKeyError(error);
+        if (kind === 'network') {
+            Logger.warn(`[KeyManager] Сетевой сбой / перегрузка сервера на ключе "${key.name}" — статистика и пауза не применяются.`);
+            return;
+        }
+
         key.failureCount = (key.failureCount || 0) + 1;
         key.consecutiveFailures = (key.consecutiveFailures || 0) + 1;
         key.lastError = (error?.message || error?.name || String(error)).slice(0, 140);
         key.lastErrorAt = now;
 
-        const kind = classifyKeyError(error);
         const otherEnabledCount = this.settings.apiKeys.filter(k => k.enabled && k.id !== key.id).length;
 
         if (kind === 'invalid') {

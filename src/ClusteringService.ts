@@ -144,6 +144,34 @@ export class ClusteringService {
         let completedClusters = 0;
         let failedChunks = 0;
 
+        const runNamingBatch = async (batch: ClusterNamerPayload[], label: string, maxRetries: number): Promise<ClusterNameItem[]> => {
+            const payloadYaml = stringifyYaml(batch);
+            const prompt = template.replace(/{CLUSTERS_PAYLOAD}/g, payloadYaml);
+            const allowedIds = new Set(batch.map(item => item.id));
+            const result = await this.engine.callGeminiAPI(
+                prompt,
+                modelToUse,
+                [],
+                'cluster_naming',
+                namingConfig,
+                45000,
+                {
+                    maxRetries,
+                    baseDelayMs: 4000,
+                    abortSignal: options?.abortSignal,
+                    systemInstruction: promptTemplate.system_prompt,
+                    onRetry: (attempt, retries, delayMs, _err, isKeyError) => {
+                        const msg = isKeyError
+                            ? `⚠️ Лимит квоты (${label}). Смена ключа... (${attempt}/${retries})`
+                            : `⚠️ Ошибка API (${label}). Повтор через ${(delayMs / 1000).toFixed(1)} сек... (${attempt}/${retries})`;
+                        if (dashboard) dashboard.addLogMessage(msg, true);
+                        else Logger.warn(msg);
+                    }
+                }
+            );
+            return extractClusterNamesJson(result.responseText, allowedIds);
+        };
+
         for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
             if (options?.abortSignal?.aborted) {
                 dashboard?.addLogMessage(`⏹ Именование остановлено пользователем (успешно: ${collected.length}/${compactPayload.length}).`, true);
@@ -151,36 +179,12 @@ export class ClusteringService {
             }
 
             const chunk = chunks[chunkIndex];
-            const payloadYaml = stringifyYaml(chunk);
-            const prompt = template.replace(/{CLUSTERS_PAYLOAD}/g, payloadYaml);
-            const allowedIds = new Set(chunk.map(item => item.id));
+            const label = `пакет ${chunkIndex + 1}/${chunks.length}`;
 
-            dashboard?.addLogMessage(`Именование кластеров: пакет ${chunkIndex + 1}/${chunks.length} (столов: ${chunk.length}, без thinking_level)...`);
+            dashboard?.addLogMessage(`Именование кластеров: ${label} (столов: ${chunk.length}, без thinking_level)...`);
 
             try {
-                const result = await this.engine.callGeminiAPI(
-                    prompt,
-                    modelToUse,
-                    [],
-                    'cluster_naming',
-                    namingConfig,
-                    45000,
-                    {
-                        maxRetries: 3,
-                        baseDelayMs: 4000,
-                        abortSignal: options?.abortSignal,
-                        systemInstruction: promptTemplate.system_prompt,
-                        onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
-                            const msg = isKeyError
-                                ? `⚠️ Лимит квоты (пакет ${chunkIndex + 1}/${chunks.length}). Смена ключа... (${attempt}/${maxRetries})`
-                                : `⚠️ Ошибка API (пакет ${chunkIndex + 1}/${chunks.length}). Повтор через ${(delayMs / 1000).toFixed(1)} сек... (${attempt}/${maxRetries})`;
-                            if (dashboard) dashboard.addLogMessage(msg, true);
-                            else Logger.warn(msg);
-                        }
-                    }
-                );
-
-                const parsedItems = extractClusterNamesJson(result.responseText, allowedIds);
+                const parsedItems = await runNamingBatch(chunk, label, 3);
                 collected.push(...parsedItems);
                 dashboard?.addLogMessage(`✅ Пакет ${chunkIndex + 1}/${chunks.length}: получено названий ${parsedItems.length}/${chunk.length}.`);
             } catch (error) {
@@ -188,11 +192,36 @@ export class ClusteringService {
                     dashboard?.addLogMessage(`⏹ Именование остановлено пользователем (сохранено: ${collected.length}/${compactPayload.length}).`, true);
                     break;
                 }
-                failedChunks++;
-                const errMsg = (error as Error)?.message || String(error);
-                const msg = `⚠️ Пакет ${chunkIndex + 1}/${chunks.length} не удался: ${errMsg}`;
-                Logger.error(`[Clusterer] ${msg}`, error);
-                if (dashboard) dashboard.addLogMessage(msg, true);
+                if (chunk.length > 1) {
+                    const mid = Math.ceil(chunk.length / 2);
+                    const subChunks = [chunk.slice(0, mid), chunk.slice(mid)];
+                    dashboard?.addLogMessage(`⚠️ Пакет ${chunkIndex + 1}/${chunks.length} не прошёл целиком. Пробую разделить пополам (${subChunks[0].length} + ${subChunks[1].length})...`, true);
+                    let subFailed = 0;
+                    for (let s = 0; s < subChunks.length; s++) {
+                        if (options?.abortSignal?.aborted) break;
+                        const sub = subChunks[s];
+                        const subLabel = `пакет ${chunkIndex + 1}.${s + 1}/${chunks.length}`;
+                        try {
+                            const subItems = await runNamingBatch(sub, subLabel, 2);
+                            collected.push(...subItems);
+                            dashboard?.addLogMessage(`✅ ${subLabel}: получено названий ${subItems.length}/${sub.length}.`);
+                        } catch (subError) {
+                            if ((subError as Error)?.name === 'AbortError' || options?.abortSignal?.aborted) break;
+                            subFailed++;
+                            const errMsg = (subError as Error)?.message || String(subError);
+                            const msg = `⚠️ ${subLabel} не удался: ${errMsg}`;
+                            Logger.error(`[Clusterer] ${msg}`, subError);
+                            dashboard?.addLogMessage(msg, true);
+                        }
+                    }
+                    if (subFailed > 0) failedChunks++;
+                } else {
+                    failedChunks++;
+                    const errMsg = (error as Error)?.message || String(error);
+                    const msg = `⚠️ Пакет ${chunkIndex + 1}/${chunks.length} не удался: ${errMsg}`;
+                    Logger.error(`[Clusterer] ${msg}`, error);
+                    if (dashboard) dashboard.addLogMessage(msg, true);
+                }
             }
 
             completedClusters += chunk.length;

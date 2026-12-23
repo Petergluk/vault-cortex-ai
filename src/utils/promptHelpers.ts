@@ -3,9 +3,62 @@ export interface PromptVariableDoc {
     description: string;
 }
 
+export interface DeduplicatedTermItem {
+    name: string;
+    original_terms: string[];
+}
+
 export function resolvePromptModel(promptModel: string | undefined | null, fallbackModel: string): string {
     const custom = (promptModel || '').trim();
     return custom || fallbackModel;
+}
+
+export function buildMetaAnalysisConfig(
+    baseConfig: { temperature?: number; topP?: number; maxOutputTokens?: number; thinking_level?: string },
+    maxTokensCap: number = 32768
+): { temperature?: number; topP?: number; maxOutputTokens: number } {
+    const rawMax = Number(baseConfig?.maxOutputTokens);
+    const safeMaxTokens = Number.isFinite(rawMax) && rawMax > 0
+        ? Math.min(rawMax, maxTokensCap)
+        : Math.min(16384, maxTokensCap);
+    return {
+        temperature: baseConfig?.temperature,
+        topP: baseConfig?.topP,
+        maxOutputTokens: safeMaxTokens,
+    };
+}
+
+export function mergeDeduplicationChunks(chunks: DeduplicatedTermItem[][]): DeduplicatedTermItem[] {
+    const byKey = new Map<string, DeduplicatedTermItem>();
+    for (const chunk of chunks) {
+        for (const item of chunk) {
+            const cleanName = (item?.name || '').trim();
+            if (!cleanName) continue;
+            const key = cleanName.toLowerCase();
+            const existing = byKey.get(key);
+            if (!existing) {
+                byKey.set(key, {
+                    name: cleanName,
+                    original_terms: Array.from(new Set(item.original_terms || [])),
+                });
+            } else {
+                for (const orig of item.original_terms || []) {
+                    if (!existing.original_terms.includes(orig)) {
+                        existing.original_terms.push(orig);
+                    }
+                }
+            }
+        }
+    }
+    return Array.from(byKey.values());
+}
+
+export function shouldSkipSystemPath(filePath: string, excludeFolders: string[] = []): boolean {
+    const normalized = (filePath || '').replace(/^\/+/, '');
+    if (normalized === '_VCAI_Debug_Logs' || normalized.startsWith('_VCAI_Debug_Logs/')) {
+        return true;
+    }
+    return excludeFolders.some((folder: string) => folder && normalized.startsWith(folder));
 }
 
 export function sanitizeSynthesizerPrompt(template: string): string {

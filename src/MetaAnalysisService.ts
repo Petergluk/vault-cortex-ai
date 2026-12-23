@@ -20,7 +20,7 @@ import { DictionaryItem } from './defaults';
 import { AIEnrichmentEngine } from './engine';
 import { ProcessingDashboardView } from './dashboard';
 import { getDeduplicationPrompts, getDescriptionPrompts } from './prompts/taxonomyGenesisPrompts';
-import { resolvePromptModel } from './utils/promptHelpers';
+import { buildMetaAnalysisConfig, mergeDeduplicationChunks, resolvePromptModel } from './utils/promptHelpers';
 
 // Response contract from AI for a single taxonomy key (e.g., 'contentTypes')
 interface AIUnificationResult {
@@ -112,46 +112,70 @@ export class MetaAnalysisService {
             const modelToUse = this.settings.modelRoles.synthesis;
             const translatedField = this.translateField(targetField);
 
-            const { system_prompt, user_prompt_template } = getDeduplicationPrompts(translatedField, Array.from(rawTermCounts.keys()), targetField);
-
-            const dedupConfig = {
-                ...this.settings.synthesisGenerationConfig,
-                maxOutputTokens: Math.min(Number(this.settings.synthesisGenerationConfig.maxOutputTokens) || 8192, 16384),
-            };
-            const { responseText } = await this.engine.callGeminiAPI(
-                user_prompt_template,
-                modelToUse,
-                [],
-                'meta_analysis_dedup',
-                dedupConfig,
-                90000,
-                {
-                    maxRetries: 5,
-                    baseDelayMs: 5000,
-                    systemInstruction: system_prompt,
-                    onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
-                        dashboard.addLogMessage(
-                            isKeyError
-                                ? `⚠️ Лимит квоты (429). Смена ключа... (Попытка ${attempt}/${maxRetries})`
-                                : `⚠️ Ошибка API. Ожидание ${(delayMs / 1000).toFixed(1)} сек... (Попытка ${attempt}/${maxRetries})`
-                        );
+            const rawTermsList = Array.from(rawTermCounts.keys());
+            const dedupConfig = buildMetaAnalysisConfig(this.settings.synthesisGenerationConfig, 32768);
+            const runDedupCall = async (termsSubset: string[], label?: string): Promise<{ name: string, original_terms: string[] }[]> => {
+                const { system_prompt, user_prompt_template } = getDeduplicationPrompts(translatedField, termsSubset, targetField);
+                const { responseText } = await this.engine.callGeminiAPI(
+                    user_prompt_template,
+                    modelToUse,
+                    [],
+                    'meta_analysis_dedup',
+                    dedupConfig,
+                    90000,
+                    {
+                        maxRetries: label ? 3 : 4,
+                        baseDelayMs: 4000,
+                        systemInstruction: system_prompt,
+                        onRetry: (attempt, maxRetries, delayMs, _err, isKeyError) => {
+                            const suffix = label ? ` [${label}]` : '';
+                            dashboard.addLogMessage(
+                                isKeyError
+                                    ? `⚠️ Лимит квоты (429)${suffix}. Смена ключа... (Попытка ${attempt}/${maxRetries})`
+                                    : `⚠️ Ошибка API${suffix}. Ожидание ${(delayMs / 1000).toFixed(1)} сек... (Попытка ${attempt}/${maxRetries})`
+                            );
+                        }
                     }
+                );
+                let parsed: { field?: string, items?: { name: string, original_terms: string[] }[] } | null = null;
+                try {
+                    const match = responseText.match(/\{[\s\S]*\}/);
+                    if (match && match[0]) { parsed = JSON.parse(match[0]); }
+                } catch (e) { Logger.error("Failed to parse deduplication JSON", e); }
+                if (!parsed || !parsed.items || parsed.items.length === 0) {
+                    throw new Error('AI вернул пустой или некорректный результат слияния.');
                 }
-            );
+                return parsed.items;
+            };
 
-            dashboard.addLogMessage('3. Обработка ответа AI...');
-            let parsedDeduplication: { field: string, items: { name: string, original_terms: string[] }[] } | null = null;
+            let mergedItems: { name: string, original_terms: string[] }[] = [];
             try {
-                const match = responseText.match(/\{[\s\S]*\}/);
-                if (match && match[0]) { parsedDeduplication = JSON.parse(match[0]); }
-            } catch (e) { Logger.error("Failed to parse deduplication JSON", e); }
-
-            if (!parsedDeduplication || !parsedDeduplication.items || parsedDeduplication.items.length === 0) {
-                throw new Error('AI вернул пустой или некорректный результат слияния.');
+                mergedItems = await runDedupCall(rawTermsList);
+            } catch (primaryError) {
+                const primaryMsg = (primaryError as Error)?.message || String(primaryError);
+                const shouldChunkFallback =
+                    rawTermsList.length > 80 &&
+                    /лимита токенов|failed to fetch|503|unavailable|timeout|abort/i.test(primaryMsg);
+                if (!shouldChunkFallback) {
+                    throw primaryError;
+                }
+                dashboard.addLogMessage(`⚠️ Большой список (${rawTermsList.length} терминов) не прошёл одним запросом. Повторяю частями по 80...`, true);
+                const CHUNK_SIZE = 80;
+                const chunkResults: { name: string, original_terms: string[] }[][] = [];
+                const totalChunks = Math.ceil(rawTermsList.length / CHUNK_SIZE);
+                for (let i = 0; i < rawTermsList.length; i += CHUNK_SIZE) {
+                    const idx = Math.floor(i / CHUNK_SIZE) + 1;
+                    const subset = rawTermsList.slice(i, i + CHUNK_SIZE);
+                    dashboard.addLogMessage(`  → Часть ${idx}/${totalChunks} (${subset.length} терминов)...`);
+                    chunkResults.push(await runDedupCall(subset, `${idx}/${totalChunks}`));
+                }
+                mergedItems = mergeDeduplicationChunks(chunkResults);
             }
 
+            dashboard.addLogMessage('3. Обработка ответа AI...');
+
             // Map original counts to new merged terms
-            const pendingItems: import('./settings').PendingTaxonomyItem[] = parsedDeduplication.items.map(item => {
+            const pendingItems: import('./settings').PendingTaxonomyItem[] = mergedItems.map(item => {
                 let sum = 0;
                 item.original_terms.forEach(t => sum += (rawTermCounts.get(t) || 0));
                 // Add any leftovers strictly named as the new term
@@ -243,12 +267,13 @@ export class MetaAnalysisService {
 
             const { system_prompt, user_prompt_template } = getDescriptionPrompts(translatedField, termsNeedingDescription.map(t => t.name), vaultContext, targetField);
 
+            const descConfig = buildMetaAnalysisConfig(this.settings.synthesisGenerationConfig, 16384);
             const { responseText } = await this.engine.callGeminiAPI(
                 user_prompt_template,
                 modelToUse,
                 [],
                 'meta_analysis_desc',
-                this.settings.synthesisGenerationConfig,
+                descConfig,
                 60000,
                 {
                     maxRetries: 5,
