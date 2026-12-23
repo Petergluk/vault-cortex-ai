@@ -35,7 +35,7 @@ export interface BrowserState {
     // Новый фильтр для кластеров (будет использоваться как временный фильтр)
     clusterFilterId: number | 'all';
     maxSize: number | null;
-    maxQuality: number | null;
+    qualities: number[];
     lowValuePreset: LowValuePreset;
 }
 

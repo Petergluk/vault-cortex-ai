@@ -47,7 +47,7 @@ export class BrowserStateManager {
             viewMode: 'grid',
             clusterFilterId: 'all',
             maxSize: null,
-            maxQuality: null,
+            qualities: [],
             lowValuePreset: 'all',
         };
     }
@@ -69,7 +69,7 @@ export class BrowserStateManager {
             || this.state.statuses.length > 0
             || this.state.projects.length > 0
             || this.state.maxSize !== null
-            || this.state.maxQuality !== null
+            || this.state.qualities.length > 0
             || this.state.lowValuePreset !== 'all'
         );
     }
@@ -81,7 +81,7 @@ export class BrowserStateManager {
         this.state.statuses = [];
         this.state.projects = [];
         this.state.maxSize = null;
-        this.state.maxQuality = null;
+        this.state.qualities = [];
         this.state.lowValuePreset = 'all';
         this.currentPage = 1;
     }

@@ -171,7 +171,7 @@ export class VisualNoteBrowser extends ItemView {
         this.stateManager.handleStateChange('statuses', []);
         this.stateManager.handleStateChange('projects', []);
         this.stateManager.handleStateChange('maxSize', null);
-        this.stateManager.handleStateChange('maxQuality', null);
+        this.stateManager.handleStateChange('qualities', []);
         this.stateManager.handleStateChange('lowValuePreset', 'all');
         this.stateManager.state.clusterFilterId = 'all';
 

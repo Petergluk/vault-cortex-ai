@@ -16,7 +16,7 @@ import { IndexedFile } from '../indexer';
 import { BrowserState, SmartFilterOptions, ViewMode, SortField, LowValuePreset } from './types';
 import { DictionaryItem } from '../defaults';
 import { ClusterGroup } from './state';
-import { formatCharCount } from './filters';
+import { formatCharCount, formatQualitySelectionLabel, toggleQualityFilter } from './filters';
 
 /**
  * @class BrowserRenderer
@@ -184,26 +184,42 @@ export class BrowserRenderer {
 
     private openQualityMenu(
         evt: MouseEvent,
-        current: number | null,
-        onSelect: (val: number | null) => void
+        selected: number[],
+        onChange: (next: number[]) => void
     ) {
         const menu = new Menu();
-        const options: Array<{ label: string; value: number | null }> = [
-            { label: 'Любое качество', value: null },
-            { label: 'Качество ≤ 1', value: 1 },
-            { label: 'Качество ≤ 2', value: 2 },
-            { label: 'Качество ≤ 3', value: 3 },
-            { label: 'Качество ≤ 4', value: 4 },
-            { label: 'Качество ≤ 5', value: 5 },
-            { label: 'Качество ≤ 6', value: 6 },
+        const hasSameSet = (a: number[], b: number[]) =>
+            a.length === b.length && b.every(v => a.includes(v));
+
+        menu.addItem(item => {
+            item.setTitle('Любое качество (сбросить)')
+                .setChecked(selected.length === 0)
+                .onClick(() => onChange([]));
+        });
+        menu.addSeparator();
+
+        const presets: Array<{ label: string; values: number[] }> = [
+            { label: 'Низкое (1–3)', values: [1, 2, 3] },
+            { label: 'Среднее (4–6)', values: [4, 5, 6] },
+            { label: 'Высокое (7–10)', values: [7, 8, 9, 10] },
         ];
-        options.forEach(opt => {
+        presets.forEach(preset => {
             menu.addItem(item => {
-                item.setTitle(opt.label)
-                    .setChecked(current === opt.value)
-                    .onClick(() => onSelect(opt.value));
+                item.setTitle(preset.label)
+                    .setChecked(hasSameSet(selected, preset.values))
+                    .onClick(() => onChange(hasSameSet(selected, preset.values) ? [] : preset.values));
             });
         });
+        menu.addSeparator();
+
+        for (let score = 1; score <= 10; score++) {
+            const val = score;
+            menu.addItem(item => {
+                item.setTitle(`Качество ${val}`)
+                    .setChecked(selected.includes(val))
+                    .onClick(() => onChange(toggleQualityFilter(selected, val)));
+            });
+        }
         menu.showAtMouseEvent(evt);
     }
 
@@ -344,15 +360,13 @@ export class BrowserRenderer {
                 { active: state.maxSize !== null }
             );
 
-            const qualityLabel = state.maxQuality !== null
-                ? `Качество: ≤ ${state.maxQuality}`
-                : 'Фильтр по качеству';
+            const qualityLabel = formatQualitySelectionLabel(state.qualities);
             this.createIconButton(
                 rightGroup,
                 'star',
                 qualityLabel,
-                evt => this.openQualityMenu(evt, state.maxQuality, val => onStateChange('maxQuality', val)),
-                { active: state.maxQuality !== null }
+                evt => this.openQualityMenu(evt, state.qualities, next => onStateChange('qualities', next)),
+                { active: state.qualities.length > 0 }
             );
 
             const specialLabel = state.lowValuePreset === 'mojibake'

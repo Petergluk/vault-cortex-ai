@@ -2,7 +2,8 @@ export type LowValuePreset = 'all' | 'mojibake' | 'media_stub';
 
 export interface LowValueFilterCriteria {
     maxSize: number | null;
-    maxQuality: number | null;
+    qualities?: number[];
+    maxQuality?: number | null;
     lowValuePreset: LowValuePreset;
 }
 
@@ -87,6 +88,25 @@ export function matchesMultiFilter(selected: string[], actual?: string | null): 
     return selected.includes(actual);
 }
 
+export function toggleQualityFilter(selected: number[], score: number): number[] {
+    if (!Number.isFinite(score)) return [...selected];
+    if (selected.includes(score)) {
+        return selected.filter(v => v !== score);
+    }
+    return [...selected, score].sort((a, b) => a - b);
+}
+
+export function formatQualitySelectionLabel(selected: number[]): string {
+    if (!selected || selected.length === 0) return 'Фильтр по качеству';
+    const sorted = [...new Set(selected)].sort((a, b) => a - b);
+    if (sorted.length === 1) return `Качество: ${sorted[0]}`;
+    const isContiguous = sorted.every((v, i) => i === 0 || v === sorted[i - 1] + 1);
+    if (isContiguous && sorted.length >= 3) {
+        return `Качество: ${sorted[0]}–${sorted[sorted.length - 1]}`;
+    }
+    return `Качество: ${sorted.join(', ')}`;
+}
+
 export function matchesLowValueFilters(file: FilterableNote, criteria: LowValueFilterCriteria): boolean {
     const qualityScore = file.metadata?.quality_score;
 
@@ -94,7 +114,14 @@ export function matchesLowValueFilters(file: FilterableNote, criteria: LowValueF
         if (getEffectiveBodyLength(file) > criteria.maxSize) return false;
     }
 
-    if (criteria.maxQuality !== null && Number.isFinite(criteria.maxQuality)) {
+    if (criteria.qualities && criteria.qualities.length > 0) {
+        if (typeof qualityScore !== 'number' || !Number.isFinite(qualityScore)) {
+            return false;
+        }
+        if (!criteria.qualities.includes(qualityScore)) {
+            return false;
+        }
+    } else if (typeof criteria.maxQuality === 'number' && Number.isFinite(criteria.maxQuality)) {
         if (typeof qualityScore !== 'number' || !Number.isFinite(qualityScore) || qualityScore > criteria.maxQuality) {
             return false;
         }

@@ -720,7 +720,7 @@ export class ServiceFacade {
             return;
         }
 
-        const CHUNK_SIZE = 20;
+        const CHUNK_SIZE = 60;
         const chunks = chunkArray(candidates, CHUNK_SIZE);
         const scopeLabel = scopeAll ? 'во всём хранилище' : `в папке «${(folder ?? this.app.workspace.getActiveFile()?.parent ?? this.app.vault.getRoot()).path}»`;
         const confirmed = await UXDialogs.confirm(
@@ -753,66 +753,82 @@ export class ServiceFacade {
         let processed = 0;
         const indexRenames: Array<{ oldPath: string; newPath: string }> = [];
 
+        const processChunk = async (
+            chunk: Array<{ file: TFile; input: TitleBatchInput }>,
+            label: string
+        ): Promise<void> => {
+            if (abortController.signal.aborted) return;
+            const allowedIds = new Set(chunk.map(item => item.input.file_id));
+            const byId = new Map(chunk.map(item => [item.input.file_id, item]));
+            const prompt = buildMetadataTitlePrompt(chunk.map(item => item.input));
+
+            dashboard.addLogMessage(`Пакет ${label} (${chunk.length} заметок, модель: ${modelToUse})...`);
+            try {
+                const { responseText } = await this.engine.callGeminiAPI(
+                    prompt,
+                    modelToUse,
+                    chunk.map(item => item.file.path),
+                    'metadata_title_generator',
+                    config,
+                    45000,
+                    {
+                        maxRetries: 2,
+                        baseDelayMs: 2500,
+                        responseMimeType: 'application/json',
+                        abortSignal: abortController.signal,
+                    }
+                );
+                const results = parseTitleBatchResponse(responseText, allowedIds);
+                for (const res of results) {
+                    if (abortController.signal.aborted) break;
+                    const entry = byId.get(res.file_id);
+                    if (!entry) continue;
+                    const oldPath = entry.file.path;
+                    const nextPath = resolveUniqueTitlePath(oldPath, res.suggested_title, existingLower, cleanFilenameStem);
+                    if (!nextPath) continue;
+                    try {
+                        await this.app.fileManager.processFrontMatter(entry.file, fm => {
+                            if (!fm.original_title) fm.original_title = entry.file.basename;
+                        });
+                        await this.app.fileManager.renameFile(entry.file, nextPath);
+                        existingLower.delete(oldPath.normalize('NFC').toLowerCase());
+                        existingLower.add(nextPath.normalize('NFC').toLowerCase());
+                        indexRenames.push({ oldPath, newPath: nextPath });
+                        renamed++;
+                    } catch (err) {
+                        failed++;
+                        Logger.warn(`[TitleGenMeta] Rename failed for ${oldPath} -> ${nextPath}:`, err);
+                    }
+                }
+                processed += chunk.length;
+                dashboard.updateProgress(processed, candidates.length);
+            } catch (err) {
+                if (abortController.signal.aborted || (err as Error)?.name === 'AbortError') {
+                    return;
+                }
+                if (chunk.length > 15) {
+                    const mid = Math.ceil(chunk.length / 2);
+                    dashboard.addLogMessage(`⚠️ Пакет ${label} не прошёл — делю пополам (${mid} + ${chunk.length - mid})...`, true);
+                    await processChunk(chunk.slice(0, mid), `${label}a`);
+                    if (!abortController.signal.aborted) {
+                        await processChunk(chunk.slice(mid), `${label}b`);
+                    }
+                    return;
+                }
+                failed += chunk.length;
+                processed += chunk.length;
+                dashboard.updateProgress(processed, candidates.length);
+                dashboard.addLogMessage(`❌ Ошибка пакета ${label}: ${(err as Error)?.message || String(err)}`, true);
+            }
+        };
+
         try {
             for (let c = 0; c < chunks.length; c++) {
                 if (abortController.signal.aborted) {
                     dashboard.addLogMessage('⏹ Прервано пользователем. Уже переименованные заметки сохранены.');
                     break;
                 }
-                const chunk = chunks[c];
-                const allowedIds = new Set(chunk.map(item => item.input.file_id));
-                const byId = new Map(chunk.map(item => [item.input.file_id, item]));
-                const prompt = buildMetadataTitlePrompt(chunk.map(item => item.input));
-
-                dashboard.addLogMessage(`Пакет ${c + 1}/${chunks.length} (${chunk.length} заметок, модель: ${modelToUse})...`);
-                try {
-                    const { responseText } = await this.engine.callGeminiAPI(
-                        prompt,
-                        modelToUse,
-                        chunk.map(item => item.file.path),
-                        'metadata_title_generator',
-                        config,
-                        45000,
-                        {
-                            maxRetries: 3,
-                            baseDelayMs: 3000,
-                            responseMimeType: 'application/json',
-                            abortSignal: abortController.signal,
-                        }
-                    );
-                    const results = parseTitleBatchResponse(responseText, allowedIds);
-                    for (const res of results) {
-                        if (abortController.signal.aborted) break;
-                        const entry = byId.get(res.file_id);
-                        if (!entry) continue;
-                        const oldPath = entry.file.path;
-                        const nextPath = resolveUniqueTitlePath(oldPath, res.suggested_title, existingLower, cleanFilenameStem);
-                        if (!nextPath) continue;
-                        try {
-                            await this.app.fileManager.processFrontMatter(entry.file, fm => {
-                                if (!fm.original_title) fm.original_title = entry.file.basename;
-                            });
-                            await this.app.fileManager.renameFile(entry.file, nextPath);
-                            existingLower.delete(oldPath.normalize('NFC').toLowerCase());
-                            existingLower.add(nextPath.normalize('NFC').toLowerCase());
-                            indexRenames.push({ oldPath, newPath: nextPath });
-                            renamed++;
-                        } catch (err) {
-                            failed++;
-                            Logger.warn(`[TitleGenMeta] Rename failed for ${oldPath} -> ${nextPath}:`, err);
-                        }
-                    }
-                } catch (err) {
-                    if (abortController.signal.aborted || (err as Error)?.name === 'AbortError') {
-                        dashboard.addLogMessage('⏹ Прервано пользователем. Уже переименованные заметки сохранены.');
-                        break;
-                    }
-                    failed += chunk.length;
-                    dashboard.addLogMessage(`❌ Ошибка пакета ${c + 1}: ${(err as Error)?.message || String(err)}`, true);
-                }
-
-                processed += chunk.length;
-                dashboard.updateProgress(processed, candidates.length);
+                await processChunk(chunks[c], `${c + 1}/${chunks.length}`);
             }
 
             if (indexRenames.length > 0) {
