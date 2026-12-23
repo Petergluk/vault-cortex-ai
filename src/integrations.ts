@@ -82,16 +82,23 @@ function createButtonPostProcessor(plugin: VaultCortex): (el: HTMLElement, ctx: 
             const placeholders = el.findAll('code');
             placeholders.forEach(placeholder => {
                 const text = placeholder.innerText.trim();
-const match = text.match(/^button-(keep|delete-duplicates)-(.+)$/);
-if (match) {
-  const [_, action, groupId] = match;
-  let button: HTMLButtonElement;
-  switch (action) {
-  case 'keep':
-    button = createButton('✅ Оставить все', '', () => plugin.services.synthesizer.keepGroupById(groupId));
-    break;
-  default: return;
-  }
+                const match = text.match(/^button-(keep-best|keep|synthesize)-(.+)$/);
+                if (match) {
+                    const [, action, groupId] = match;
+                    let button: HTMLButtonElement;
+                    switch (action) {
+                        case 'synthesize':
+                            button = createButton('🔀 Синтезировать', 'vcai-report-btn mod-cta', () => plugin.services.synthesizer.synthesizeGroupById(groupId));
+                            break;
+                        case 'keep-best':
+                            button = createButton('🗑 Оставить лучшую', 'vcai-report-btn mod-warning', () => plugin.services.synthesizer.keepBestInGroupById(groupId));
+                            break;
+                        case 'keep':
+                            button = createButton('✅ Оставить все', 'vcai-report-btn', () => plugin.services.synthesizer.keepGroupById(groupId));
+                            break;
+                        default:
+                            return;
+                    }
                     placeholder.replaceWith(button);
                 }
             });
@@ -105,7 +112,6 @@ function createButton(text: string, className: string, onClick: () => void): HTM
     const button = document.createElement('button');
     button.textContent = text;
     if (className) button.className = className;
-    button.style.marginRight = '10px';
     button.addEventListener('click', onClick);
     return button;
 }

@@ -18,6 +18,7 @@ import { VaultCortexSettings } from './settings';
 import { ProcessingDashboardView } from './dashboard';
 import { calculateHash as sharedCalculateHash, sleep as sharedSleep } from './utils/helpers';
 import { shouldSkipSystemPath } from './utils/promptHelpers';
+import { computeAverageMatchedSimilarity } from './utils/duplicateHelpers';
 import { AsyncLock } from './utils/AsyncLock';
 import VaultCortex from './main';
 import { VaultCortexEventEmitter } from './utils/EventEmitter';
@@ -343,50 +344,45 @@ export class VaultIndexer {
         if (!this.index) await this.loadIndex();
         if (!this.index) return [];
         const notice = new Notice('Сравниваю файлы...', 0);
-        const filesWithEmbeddings = this.index.files.filter(f => {
-            if (!f.metadata?.sense_id) return false;
-            const plainId = this.extractPlainSenseId(f.metadata.sense_id);
-            return !!plainId && !!this.index?.embeddings[plainId];
-        });
-        const groups: Map<string, Set<string>> = new Map();
-        const similarities: Map<string, number> = new Map();
-        const fileByPath = new Map(filesWithEmbeddings.map(f => [f.path, f]));
-        for (let i = 0; i < filesWithEmbeddings.length; i++) {
-            if (i > 0 && i % 100 === 0) await this.sleep(0);
-            for (let j = i + 1; j < filesWithEmbeddings.length; j++) {
-                const file1 = filesWithEmbeddings[i]; const file2 = filesWithEmbeddings[j];
-                const id1 = this.extractPlainSenseId(file1.metadata!.sense_id!)!; const id2 = this.extractPlainSenseId(file2.metadata!.sense_id!)!;
-                const vec1 = this.index.embeddings[id1]; const vec2 = this.index.embeddings[id2];
-                if (!vec1 || !vec2) continue;
-                const similarity = this.cosineSimilarity(vec1, vec2);
-                if (similarity >= threshold) {
-                    const key = `${file1.path}|${file2.path}`; similarities.set(key, similarity);
-                    let group1 = groups.get(file1.path); let group2 = groups.get(file2.path);
-                    if (!group1 && !group2) { const newGroup = new Set([file1.path, file2.path]); groups.set(file1.path, newGroup); groups.set(file2.path, newGroup); }
-                    else if (group1 && !group2) { group1.add(file2.path); groups.set(file2.path, group1); }
-                    else if (!group1 && group2) { group2.add(file1.path); groups.set(file1.path, group2); }
-                    else if (group1 && group2 && group1 !== group2) { group2.forEach(path => { group1!.add(path); groups.set(path, group1!); }); }
+        try {
+            const filesWithEmbeddings = this.index.files.filter(f => {
+                if (!f.metadata?.sense_id) return false;
+                if (!(this.app.vault.getAbstractFileByPath(f.path) instanceof TFile)) return false;
+                const plainId = this.extractPlainSenseId(f.metadata.sense_id);
+                return !!plainId && !!this.index?.embeddings[plainId];
+            });
+            const groups: Map<string, Set<string>> = new Map();
+            const similarities: Map<string, number> = new Map();
+            const fileByPath = new Map(filesWithEmbeddings.map(f => [f.path, f]));
+            for (let i = 0; i < filesWithEmbeddings.length; i++) {
+                if (i > 0 && i % 100 === 0) await this.sleep(0);
+                for (let j = i + 1; j < filesWithEmbeddings.length; j++) {
+                    const file1 = filesWithEmbeddings[i]; const file2 = filesWithEmbeddings[j];
+                    const id1 = this.extractPlainSenseId(file1.metadata!.sense_id!)!; const id2 = this.extractPlainSenseId(file2.metadata!.sense_id!)!;
+                    const vec1 = this.index.embeddings[id1]; const vec2 = this.index.embeddings[id2];
+                    if (!vec1 || !vec2) continue;
+                    const similarity = this.cosineSimilarity(vec1, vec2);
+                    if (similarity >= threshold) {
+                        const key = `${file1.path}|${file2.path}`; similarities.set(key, similarity);
+                        let group1 = groups.get(file1.path); let group2 = groups.get(file2.path);
+                        if (!group1 && !group2) { const newGroup = new Set([file1.path, file2.path]); groups.set(file1.path, newGroup); groups.set(file2.path, newGroup); }
+                        else if (group1 && !group2) { group1.add(file2.path); groups.set(file2.path, group1); }
+                        else if (!group1 && group2) { group2.add(file1.path); groups.set(file2.path, group2); }
+                        else if (group1 && group2 && group1 !== group2) { group2.forEach(path => { group1!.add(path); groups.set(path, group1!); }); }
+                    }
                 }
             }
+            const uniqueGroups = new Set(groups.values());
+            const result: Array<{ files: IndexedFile[], averageSimilarity: number }> = [];
+            uniqueGroups.forEach(groupPaths => {
+                const groupFiles = Array.from(groupPaths).map(path => fileByPath.get(path)!).filter(Boolean);
+                const averageSimilarity = computeAverageMatchedSimilarity(Array.from(groupPaths), similarities);
+                result.push({ files: groupFiles, averageSimilarity });
+            });
+            return result.sort((a, b) => b.averageSimilarity - a.averageSimilarity);
+        } finally {
+            notice.hide();
         }
-        notice.hide();
-        const uniqueGroups = new Set(groups.values());
-        const result: Array<{ files: IndexedFile[], averageSimilarity: number }> = [];
-        uniqueGroups.forEach(groupPaths => {
-            const groupFiles = Array.from(groupPaths).map(path => fileByPath.get(path)!).filter(Boolean);
-            let totalSimilarity = 0; let count = 0;
-            const paths = Array.from(groupPaths);
-            for (let i = 0; i < paths.length; i++) {
-                for (let j = i + 1; j < paths.length; j++) {
-                    const key1 = `${paths[i]}|${paths[j]}`; const key2 = `${paths[j]}|${paths[i]}`;
-                    const sim = similarities.get(key1) || similarities.get(key2) || 0;
-                    totalSimilarity += sim; count++;
-                }
-            }
-            const averageSimilarity = count > 0 ? totalSimilarity / count : 0;
-            result.push({ files: groupFiles, averageSimilarity });
-        });
-        return result.sort((a, b) => b.averageSimilarity - a.averageSimilarity);
     }
 
     private cosineSimilarity(vecA: number[], vecB: number[]): number {

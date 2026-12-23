@@ -20,6 +20,8 @@ import { AIEnrichmentEngine } from './engine';
 import { PromptItem } from './defaults';
 import { ProcessingDashboardView } from './dashboard';
 import { resolvePromptModel, sanitizeSynthesizerPrompt } from './utils/promptHelpers';
+import { UXDialogs } from './utils/UXDialogs';
+import { buildUniqueSynthesisPath, pickBestDuplicateFile } from './utils/duplicateHelpers';
 
 /**
  * @interface DuplicateGroup
@@ -60,23 +62,22 @@ export class DuplicateSynthesizer {
      * @param threshold The minimum cosine similarity to be considered a duplicate.
      */
     async findAndReportDuplicates(threshold: number = 0.85): Promise<void> {
-        const notice = new Notice('Analyzing vault for similar notes...', 0);
+        const notice = new Notice('Анализ хранилища на похожие заметки...', 0);
 
         try {
             const allFiles = await this.indexer.getAllIndexedFiles();
-            const unprocessedFiles = allFiles.filter(f => !f.metadata?.sense_id);
+            const unprocessedCount = allFiles.filter(f => !f.metadata?.sense_id).length;
 
-            if (unprocessedFiles.length > 0) {
-                notice.hide();
-                new Notice(`Found ${unprocessedFiles.length} unprocessed files. Please run "AI: Analyze and add coordinates" first to generate embeddings.`, 10000);
+            if (allFiles.length === unprocessedCount) {
+                new Notice('В индексе нет заметок с sense_id. Сначала запустите AI-анализ с генерацией векторов.', 10000);
                 return;
             }
 
             const groupsData = await this.indexer.findDuplicateGroups(threshold);
 
             if (groupsData.length === 0) {
-                notice.hide();
-                new Notice('No similar notes found.');
+                const skippedSuffix = unprocessedCount > 0 ? ` (пропущено без векторов: ${unprocessedCount})` : '';
+                new Notice(`Похожие заметки не найдены${skippedSuffix}.`);
                 return;
             }
 
@@ -97,14 +98,15 @@ export class DuplicateSynthesizer {
                 this.reportFile = await this.app.vault.create(reportPath, reportContent);
             }
 
-            notice.hide();
-            new Notice(`Found ${groupsData.length} groups of similar notes. Report created.`);
+            const skippedSuffix = unprocessedCount > 0 ? ` Пропущено без векторов: ${unprocessedCount}.` : '';
+            new Notice(`Найдено групп похожих заметок: ${groupsData.length}.${skippedSuffix} Отчёт открыт.`);
             await this.app.workspace.getLeaf().openFile(this.reportFile);
 
         } catch (error) {
-            notice.hide();
-            new Notice('Error finding duplicates: ' + (error as Error).message);
+            new Notice('Ошибка поиска дубликатов: ' + (error as Error).message);
             Logger.error('Duplicate search error:', error);
+        } finally {
+            notice.hide();
         }
     }
 
@@ -112,11 +114,15 @@ export class DuplicateSynthesizer {
      * [CORE SYNTHESIS LOGIC] Combines content from multiple selected TFiles into a single, structured master note using the AI.
      * @param files The array of TFile objects selected for synthesis.
      */
-    async synthesizeSelectedNotes(files: TFile[]): Promise<void> {
+    async synthesizeSelectedNotes(files: TFile[]): Promise<TFile | null> {
+        if (!files || files.length === 0) {
+            new Notice('Не выбраны файлы для синтеза.');
+            return null;
+        }
         const dashboard = await this.openDashboard();
         if (!dashboard) {
             new Notice('Не удалось открыть дашборд для отображения прогресса синтеза.');
-            return;
+            return null;
         }
 
         dashboard.clear();
@@ -128,7 +134,7 @@ export class DuplicateSynthesizer {
             const msg = 'Ошибка: промпт "Note Synthesizer" не найден в настройках.';
             dashboard.addLogMessage(msg, true);
             new Notice(msg, 15000);
-            return;
+            return null;
         }
 
         try {
@@ -146,8 +152,8 @@ export class DuplicateSynthesizer {
             ).join('\n');
 
             const prompt = sanitizeSynthesizerPrompt(promptTemplate.user_prompt_template)
-                .replace(/{count}/g, String(files.length))
-                .replace(/{texts}/g, combinedTexts);
+                .replace(/{count}/g, () => String(files.length))
+                .replace(/{texts}/g, () => combinedTexts);
 
             // 2. Call AI for Synthesis
             const modelToUse = resolvePromptModel(promptTemplate.model, this.settings.modelRoles.synthesis);
@@ -184,10 +190,13 @@ export class DuplicateSynthesizer {
             dashboard.updateProgress(3, 3);
             const synthesisTime = new Date().toISOString().slice(0, 10);
 
-            // Generate a more meaningful file name: Use the common part of the names or a generic term
-            const baseName = files[0].basename.replace(/[^a-zA-Zа-яА-Я0-9]+/g, '_').slice(0, 20);
-            const synthesizedFileName = `Синтез_${baseName}_${synthesisTime}.md`;
-            const masterPath = files[0].parent?.path ? `${files[0].parent.path}/${synthesizedFileName}` : synthesizedFileName;
+            // Generate a collision-free file name (handles vault root '/' without double slash).
+            const masterPath = buildUniqueSynthesisPath(
+                files[0].parent?.path,
+                files[0].basename,
+                synthesisTime,
+                (candidate) => this.app.vault.getAbstractFileByPath(candidate) !== null
+            );
 
             // Add Frontmatter to the synthesized content
             const sourceLinks = files.map(f => `  - "[[${f.path}]]"`).join('\n');
@@ -212,12 +221,14 @@ ${sourceLinks}
             dashboard.addLogMessage(`✅ Синтез завершен. Файл: [[${newFile.path}]]`);
             new Notice(`✅ Мастер-текст создан: ${newFile.basename}`);
             this.app.workspace.getLeaf().openFile(newFile);
+            return newFile;
 
         } catch (error) {
             const errorMessage = (error as Error).message || String(error);
             dashboard.addLogMessage(`❌ Критическая ошибка синтеза: ${errorMessage}`, true);
             new Notice(`❌ Ошибка синтеза: ${errorMessage}`, 10000);
             Logger.error('Synthesis Error:', error);
+            return null;
         }
     }
 
@@ -234,6 +245,76 @@ ${sourceLinks}
         await this.updateReport();
     }
 
+    async synthesizeGroupById(id: string): Promise<void> {
+        const group = this.duplicateGroups.get(id);
+        if (!group || group.status !== 'pending') return;
+        const files = group.files
+            .map(entry => this.app.vault.getAbstractFileByPath(entry.path))
+            .filter((f): f is TFile => f instanceof TFile);
+        if (files.length < 2) {
+            new Notice('В группе осталось меньше 2 существующих файлов для синтеза.');
+            return;
+        }
+        const masterFile = await this.synthesizeSelectedNotes(files);
+        if (masterFile) {
+            group.status = 'processed';
+            group.masterFile = masterFile.path;
+            await this.updateReport();
+        }
+    }
+
+    async keepBestInGroupById(id: string): Promise<void> {
+        const group = this.duplicateGroups.get(id);
+        if (!group || group.status !== 'pending') return;
+        const existingEntries = group.files.filter(
+            entry => this.app.vault.getAbstractFileByPath(entry.path) instanceof TFile
+        );
+        const best = pickBestDuplicateFile(existingEntries);
+        if (!best || existingEntries.length < 2) {
+            new Notice('Недостаточно существующих файлов в группе для очистки.');
+            return;
+        }
+        const toTrash = existingEntries.filter(entry => entry.path !== best.path);
+        const confirmed = await UXDialogs.confirm(
+            this.app,
+            'Оставить лучшую заметку',
+            `Оставить «${best.path}» и переместить в корзину ${toTrash.length} дубликат(ов)?`,
+            true,
+            'Оставить лучшую'
+        );
+        if (!confirmed) return;
+
+        const removedPaths: string[] = [];
+        let failedCount = 0;
+        for (const entry of toTrash) {
+            const file = this.app.vault.getAbstractFileByPath(entry.path);
+            if (!(file instanceof TFile)) {
+                removedPaths.push(entry.path);
+                continue;
+            }
+            try {
+                await this.app.vault.trash(file, true);
+                removedPaths.push(entry.path);
+            } catch (error) {
+                failedCount++;
+                Logger.error(`[DuplicateSynthesizer] Failed to trash ${entry.path}:`, error);
+            }
+        }
+        if (removedPaths.length > 0) {
+            await this.indexer.removeFilesFromIndex(removedPaths);
+        }
+        if (failedCount > 0) {
+            new Notice(`Удалено в корзину: ${removedPaths.length}, ошибок: ${failedCount}.`);
+        } else {
+            new Notice(`Оставлена «${best.path}», в корзину отправлено: ${removedPaths.length}.`);
+        }
+        if (failedCount === 0) {
+            group.status = 'processed';
+            group.masterFile = best.path;
+            await this.updateReport();
+        }
+    }
+
     /**
      * Checks if a given file path corresponds to the currently active report file.
      * @param path The file path to check.
@@ -244,9 +325,9 @@ ${sourceLinks}
     }
 
     private generateInteractiveReport(groups: DuplicateGroup[]): string {
-        let report = `# 🔍 Duplicate Notes Analysis\n\n`;
-        report += `> Generated: ${new Date().toLocaleString()}\n`;
-        report += `> Found **${groups.length}** groups of similar notes.\n\n---\n\n`;
+        let report = `# 🔍 Анализ похожих заметок\n\n`;
+        report += `> Сформировано: ${new Date().toLocaleString()}\n`;
+        report += `> Найдено групп: **${groups.length}**.\n\n---\n\n`;
 
         groups.forEach((group, index) => {
             report += this.generateGroupSection(group, index + 1);
@@ -279,9 +360,11 @@ ${sourceLinks}
         });
 
         if (group.status === 'pending') {
-            section += `#### Actions\n\n`;
-            // NOTE: button-synthesize has been removed
+            section += `#### Действия\n\n`;
+            section += `\`button-synthesize-${group.id}\` `;
+            section += `\`button-keep-best-${group.id}\` `;
             section += `\`button-keep-${group.id}\` `;
+            section += `\n\n`;
         }
 
         section += `---\n\n`;

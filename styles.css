@@ -1377,3 +1377,8 @@
     opacity: 0.6;
     cursor: wait;
 }
+
+.vcai-report-btn {
+    margin-right: 8px;
+    margin-bottom: 6px;
+}
