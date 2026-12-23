@@ -397,7 +397,56 @@ export class VaultIndexer {
         return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
     }
 
-    async getAllIndexedFiles(): Promise<IndexedFile[]> { if (!this.index) await this.loadIndex(); return this.index?.files || []; }
+    public async removeFilesFromIndex(paths: string[]): Promise<number> {
+        if (!paths || paths.length === 0) return 0;
+        const release = await this.lock.acquire();
+        try {
+            if (!this.index) await this.loadIndex();
+            if (!this.index) return 0;
+            const toRemove = new Set(paths);
+            const before = this.index.files.length;
+            this.index.files = this.index.files.filter(f => !toRemove.has(f.path));
+            const removed = before - this.index.files.length;
+            if (removed > 0) {
+                this.index.stats = this.calculateStats(this.index.files);
+                await this._saveIndexInternal();
+            }
+            return removed;
+        } finally {
+            release();
+        }
+    }
+
+    public async renameFilesInIndex(renames: Array<{ oldPath: string; newPath: string }>): Promise<number> {
+        if (!renames || renames.length === 0) return 0;
+        const release = await this.lock.acquire();
+        try {
+            if (!this.index) await this.loadIndex();
+            if (!this.index) return 0;
+            const renameMap = new Map(renames.map(r => [r.oldPath, r.newPath]));
+            let changed = 0;
+            for (const entry of this.index.files) {
+                const nextPath = renameMap.get(entry.path);
+                if (nextPath && nextPath !== entry.path) {
+                    entry.path = nextPath;
+                    changed++;
+                }
+            }
+            if (changed > 0) {
+                await this._saveIndexInternal();
+            }
+            return changed;
+        } finally {
+            release();
+        }
+    }
+
+    async getAllIndexedFiles(): Promise<IndexedFile[]> {
+        if (!this.index) await this.loadIndex();
+        if (!this.index) return [];
+        // Never expose ghost entries whose files no longer exist in the vault.
+        return this.index.files.filter(f => this.app.vault.getAbstractFileByPath(f.path) instanceof TFile);
+    }
     private shouldSkipFile(file: TFile): boolean { return shouldSkipSystemPath(file.path, this.settings.excludeFolders); }
     public extractPlainSenseId(senseId: string | undefined | null): string | null {
         if (!senseId) return null;

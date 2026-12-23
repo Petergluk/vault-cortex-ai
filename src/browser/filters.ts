@@ -29,6 +29,10 @@ export function stripFrontmatter(content: string): string {
     return (content || '').replace(FRONTMATTER_RE, '').trim();
 }
 
+export function getBodyCharCount(content?: string | null): number {
+    return stripFrontmatter(content || '').length;
+}
+
 export function hasMojibake(text: string): boolean {
     if (!text) return false;
     if (text.includes('\uFFFD')) return true;
@@ -61,7 +65,10 @@ export function matchesLowValueFilters(file: FilterableNote, criteria: LowValueF
     const qualityScore = file.metadata?.quality_score;
 
     if (criteria.maxSize !== null && Number.isFinite(criteria.maxSize)) {
-        if (file.size > criteria.maxSize) return false;
+        const bodyLength = typeof file.content === 'string'
+            ? getBodyCharCount(file.content)
+            : file.size;
+        if (bodyLength > criteria.maxSize) return false;
     }
 
     if (criteria.maxQuality !== null && Number.isFinite(criteria.maxQuality)) {

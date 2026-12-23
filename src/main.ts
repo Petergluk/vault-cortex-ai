@@ -143,6 +143,28 @@ export default class VaultCortex extends Plugin {
         }));
         this.updateAISidebar(this.app.workspace.getActiveFile());
 
+        const pendingDeletedPaths = new Set<string>();
+        const flushDeletedPaths = debounce(async () => {
+            if (pendingDeletedPaths.size === 0) return;
+            const batch = Array.from(pendingDeletedPaths);
+            pendingDeletedPaths.clear();
+            await this.indexer.removeFilesFromIndex(batch);
+        }, 400, false);
+
+        this.registerEvent(this.app.vault.on('delete', (file) => {
+            if (file instanceof TFile && file.extension === 'md') {
+                pendingDeletedPaths.add(file.path);
+                flushDeletedPaths();
+            }
+        }));
+
+        this.registerEvent(this.app.vault.on('rename', async (file, oldPath) => {
+            if (file instanceof TFile && file.extension === 'md') {
+                pendingDeletedPaths.delete(file.path);
+                await this.indexer.renameFilesInIndex([{ oldPath, newPath: file.path }]);
+            }
+        }));
+
         this.registerEvent(this.events.on(VaultCortex.EVENT_INDEX_UPDATED, () => {
             this.updateAISidebar(this.app.workspace.getActiveFile());
         }));

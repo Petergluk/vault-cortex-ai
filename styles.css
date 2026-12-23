@@ -880,7 +880,18 @@
 }
 
 .vnb-icon-btn.vnb-icon-danger:not(:disabled) {
-    color: var(--text-error);
+    background-color: var(--background-modifier-error);
+    color: var(--text-on-accent);
+    border-color: var(--background-modifier-error);
+}
+
+.vnb-icon-btn.vnb-icon-danger:not(:disabled) svg {
+    color: inherit;
+    stroke: currentColor;
+}
+
+.vnb-icon-btn.vnb-icon-danger:not(:disabled):hover {
+    filter: brightness(1.08);
 }
 
 .vnb-icon-btn:disabled {

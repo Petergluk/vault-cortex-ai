@@ -155,12 +155,13 @@ export class BrowserRenderer {
     ) {
         const menu = new Menu();
         const options: Array<{ label: string; value: number | null }> = [
-            { label: 'Любой размер', value: null },
-            { label: '≤ 200 Б', value: 200 },
-            { label: '≤ 500 Б', value: 500 },
-            { label: '≤ 1 КБ', value: 1024 },
-            { label: '≤ 2 КБ', value: 2048 },
-            { label: '≤ 5 КБ', value: 5120 },
+            { label: 'Любая длина текста', value: null },
+            { label: '≤ 50 симв. (без YAML)', value: 50 },
+            { label: '≤ 150 симв.', value: 150 },
+            { label: '≤ 300 симв.', value: 300 },
+            { label: '≤ 500 симв.', value: 500 },
+            { label: '≤ 750 симв.', value: 750 },
+            { label: '≤ 1000 симв.', value: 1000 },
         ];
         options.forEach(opt => {
             menu.addItem(item => {
@@ -324,8 +325,8 @@ export class BrowserRenderer {
             divider.setAttr('aria-hidden', 'true');
 
             const sizeLabel = state.maxSize !== null
-                ? `Размер: ≤ ${state.maxSize >= 1024 ? `${Math.round(state.maxSize / 1024)} КБ` : `${state.maxSize} Б`}`
-                : 'Фильтр по размеру';
+                ? `Текст: ≤ ${state.maxSize} симв. (без YAML)`
+                : 'Длина основного текста (без YAML-шапки)';
             this.createIconButton(
                 rightGroup,
                 'hard-drive',

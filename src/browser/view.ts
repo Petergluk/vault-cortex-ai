@@ -624,6 +624,7 @@ export class VisualNoteBrowser extends ItemView {
                 return;
             }
             let movedCount = 0;
+            const renames: Array<{ oldPath: string; newPath: string }> = [];
             try {
                 await this.ensureFolderExists(targetFolder);
                 for (const filePath of selectedPaths) {
@@ -633,7 +634,11 @@ export class VisualNoteBrowser extends ItemView {
                     if (desiredPath === targetFile.path) continue;
                     const newPath = await this.resolveUniqueTargetPath(targetFolder, targetFile);
                     await this.app.fileManager.renameFile(targetFile, newPath);
+                    renames.push({ oldPath: filePath, newPath });
                     movedCount++;
+                }
+                if (renames.length > 0) {
+                    await this.indexer.renameFilesInIndex(renames);
                 }
                 this.stateManager.selectedFiles.clear();
                 new Notice(`Перемещено файлов в «${targetFolder}»: ${movedCount}.`);
@@ -677,33 +682,59 @@ export class VisualNoteBrowser extends ItemView {
     }
 
     private async deleteSelected() {
-        if (this.stateManager.selectedFiles.size === 0) {
+        const selectedPaths = Array.from(this.stateManager.selectedFiles);
+        if (selectedPaths.length === 0) {
             new Notice('Файлы не выбраны.');
             return;
         }
         const confirmed = await UXDialogs.confirm(
             this.app,
             'Удаление файлов',
-            `Вы уверены, что хотите удалить ${this.stateManager.selectedFiles.size} файлов?`,
+            `Вы уверены, что хотите удалить ${selectedPaths.length} файлов?`,
             true
         );
 
         if (!confirmed) return;
 
-        let deletedCount = 0;
-        for (const path of this.stateManager.selectedFiles) {
+        let trashedCount = 0;
+        let staleCount = 0;
+        let failedCount = 0;
+        const pathsToRemoveFromIndex: string[] = [];
+
+        for (const path of selectedPaths) {
             const file = this.app.vault.getAbstractFileByPath(path);
             if (file instanceof TFile) {
-                await this.app.vault.trash(file, true);
-                deletedCount++;
+                try {
+                    await this.app.vault.trash(file, true);
+                    trashedCount++;
+                    pathsToRemoveFromIndex.push(path);
+                } catch (error) {
+                    failedCount++;
+                    Logger.error(`[VisualNoteBrowser] Failed to trash ${path}:`, error);
+                }
+            } else {
+                // File is already absent on disk — drop stale ghost entry from index.
+                staleCount++;
+                pathsToRemoveFromIndex.push(path);
             }
         }
 
-        const currentSelected = this.stateManager.selectedFiles;
-        const allRemaining = (await this.indexer.getAllIndexedFiles()).filter(f => !currentSelected.has(f.path));
+        if (pathsToRemoveFromIndex.length > 0) {
+            for (const p of pathsToRemoveFromIndex) {
+                this.expandedPaths.delete(p);
+                this.expandedContentCache.delete(p);
+            }
+            await this.indexer.removeFilesFromIndex(pathsToRemoveFromIndex);
+        }
+
+        const allRemaining = await this.indexer.getAllIndexedFiles();
         this.stateManager.setAllFiles(allRemaining);
         this.stateManager.selectedFiles.clear();
-        new Notice(`Удалено ${deletedCount} файлов.`);
+
+        const parts = [`Удалено файлов: ${trashedCount}`];
+        if (staleCount > 0) parts.push(`очищено устаревших записей: ${staleCount}`);
+        if (failedCount > 0) parts.push(`ошибок: ${failedCount}`);
+        new Notice(parts.join(' · ') + '.');
         this.renderAll();
     }
 
