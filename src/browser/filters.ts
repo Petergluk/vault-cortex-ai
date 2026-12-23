@@ -1,0 +1,82 @@
+export type LowValuePreset = 'all' | 'short_low_quality' | 'mojibake' | 'media_stub';
+
+export interface LowValueFilterCriteria {
+    maxSize: number | null;
+    maxQuality: number | null;
+    lowValuePreset: LowValuePreset;
+}
+
+export interface FilterableNote {
+    size: number;
+    content?: string;
+    path?: string;
+    metadata?: {
+        quality_score?: number;
+        summary?: string;
+    };
+}
+
+export const SHORT_NOTE_MAX_BYTES = 500;
+export const LOW_QUALITY_MAX_SCORE = 4;
+export const MEDIA_STUB_MAX_CHARS = 350;
+
+const FRONTMATTER_RE = /^---\s*[\s\S]*?---\s*/;
+const MOJIBAKE_LATIN1_RE = /(?:\u00D0[\u0080-\u00BF]|\u00D1[\u0080-\u008F\u0091-\u009F\u0152\u0153\u0160\u0161\u0178\u017D\u017E\u0192\u02C6\u02DC\u2013-\u203A\u2122]){2,}/;
+const MOJIBAKE_WEST_RE = /\u00C3[\u0080-\u00BF](?:[\s\S]{0,40}\u00C3[\u0080-\u00BF])/;
+const MOJIBAKE_CP1251_RE = /(?:\u0420[\u0402-\u040F\u0451-\u045F\u2018-\u203A\u00A0-\u00BF\u0490\u0491]|\u0421[\u0402-\u040F\u0451-\u045F\u2018-\u203A\u00A0-\u00BF\u0490\u0491]){2,}/;
+const MEDIA_STUB_KEYWORD_RE = /(?:видео|фото|вложени[ея]|медиафайл|недоступн|удален[оа]?|\breels?\b|\bshorts?\b|\byoutube\b|youtu\.be|\btiktok\b|\bvideo\b|\bphoto\b|\bimage\b|\battachment\b|\bunavailable\b|\bdeleted\b)/i;
+const MEDIA_EMBED_ONLY_RE = /^(?:\s*(?:!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)]+\)))+\s*$/;
+
+export function stripFrontmatter(content: string): string {
+    return (content || '').replace(FRONTMATTER_RE, '').trim();
+}
+
+export function hasMojibake(text: string): boolean {
+    if (!text) return false;
+    if (text.includes('\uFFFD')) return true;
+    return MOJIBAKE_LATIN1_RE.test(text) || MOJIBAKE_WEST_RE.test(text) || MOJIBAKE_CP1251_RE.test(text);
+}
+
+export function isMediaStub(text: string, size: number): boolean {
+    const cleaned = stripFrontmatter(text);
+    if (!cleaned) return false;
+    if (MEDIA_EMBED_ONLY_RE.test(cleaned)) return true;
+    if (cleaned.length > MEDIA_STUB_MAX_CHARS && size > 900) return false;
+    return cleaned.length <= MEDIA_STUB_MAX_CHARS && MEDIA_STUB_KEYWORD_RE.test(cleaned);
+}
+
+export function isShortLowQuality(size: number, qualityScore?: number | null): boolean {
+    if (size <= SHORT_NOTE_MAX_BYTES) return true;
+    if (typeof qualityScore === 'number' && Number.isFinite(qualityScore) && qualityScore <= LOW_QUALITY_MAX_SCORE) {
+        return true;
+    }
+    return false;
+}
+
+export function matchesLowValueFilters(file: FilterableNote, criteria: LowValueFilterCriteria): boolean {
+    const qualityScore = file.metadata?.quality_score;
+
+    if (criteria.maxSize !== null && Number.isFinite(criteria.maxSize)) {
+        if (file.size > criteria.maxSize) return false;
+    }
+
+    if (criteria.maxQuality !== null && Number.isFinite(criteria.maxQuality)) {
+        if (typeof qualityScore !== 'number' || !Number.isFinite(qualityScore) || qualityScore > criteria.maxQuality) {
+            return false;
+        }
+    }
+
+    if (criteria.lowValuePreset === 'short_low_quality') {
+        if (!isShortLowQuality(file.size, qualityScore)) return false;
+    } else if (criteria.lowValuePreset === 'mojibake') {
+        const combined = `${file.path || ''}\n${file.metadata?.summary || ''}\n${file.content || ''}`;
+        if (!hasMojibake(combined)) return false;
+    } else if (criteria.lowValuePreset === 'media_stub') {
+        const text = `${file.metadata?.summary || ''}\n${stripFrontmatter(file.content || '')}`.trim();
+        if (!isMediaStub(file.content || text, file.size) && !isMediaStub(file.metadata?.summary || '', file.size)) {
+            return false;
+        }
+    }
+
+    return true;
+}

@@ -19,7 +19,7 @@ import { AIEnrichmentEngine } from '../engine';
 import { SimilarFilesModal } from '../ui/SimilarFilesModal';
 import { BrowserRenderer } from './renderer';
 import { BrowserStateManager, ClusterGroup } from './state';
-import { QualityScoreEditModal } from './modals';
+import { FolderPickerModal, QualityScoreEditModal } from './modals';
 import { VIEW_TYPE_VISUAL_BROWSER, BrowserState } from './types';
 import VaultCortex from '../main';
 import { VaultCortexEventEmitter } from '../utils/EventEmitter';
@@ -47,6 +47,7 @@ export class VisualNoteBrowser extends ItemView {
 
     private expandedContentCache: Map<string, string> = new Map();
     private readonly EXPANDED_CONTENT_CACHE_LIMIT = 20;
+    private expandedPaths: Set<string> = new Set();
 
     constructor(leaf: WorkspaceLeaf, settings: VaultCortexSettings, indexer: VaultIndexer, engine: AIEnrichmentEngine, events: VaultCortexEventEmitter) {
         super(leaf);
@@ -196,6 +197,12 @@ export class VisualNoteBrowser extends ItemView {
             ? this.stateManager.clusteredGroups.filter(g => isFallbackClusterName(g.name, g.id)).length
             : 0;
 
+        const visibleFeedFiles = this.stateManager.state.viewMode === 'feed'
+            ? this.stateManager.filteredFiles.slice(0, this.stateManager.currentPage * this.settings.browserNotesPerPage)
+            : [];
+        const allFeedExpanded = visibleFeedFiles.length > 0
+            && visibleFeedFiles.every(f => this.expandedPaths.has(f.path));
+
         this.renderer.renderBulkActions(
             this.stateManager.state,
             selectedCount,
@@ -205,11 +212,14 @@ export class VisualNoteBrowser extends ItemView {
             onSelectAll: this.handleSelectAll.bind(this),
             onInvertSelection: this.handleInvertSelection.bind(this),
             onAcceptAll: this.acceptAllSuggestions.bind(this),
+            onMoveSelected: this.moveSelectedToFolder.bind(this),
+            onCopySelected: this.copySelectedToFolder.bind(this),
             onDeleteSelected: this.deleteSelected.bind(this),
             onClearClusterFilter: this.handleClearClusterFilter.bind(this),
             onSynthesizeSelected: this.synthesizeSelected.bind(this),
             onRenameClusters: this.handleRenameClusters.bind(this),
-        }, { unnamedCount });
+            onToggleExpandAll: this.toggleExpandAllFeed.bind(this),
+        }, { unnamedCount, allFeedExpanded });
 
         this.renderVisibleFiles();
     }
@@ -295,39 +305,93 @@ export class VisualNoteBrowser extends ItemView {
         }
     }
 
-    private renderFeedItem(file: IndexedFile) {
-        this.renderer.renderNoteFeedItem(file, this.stateManager.selectedFiles.has(file.path), {
-            onSelectionChange: this.handleFileSelection.bind(this),
-            onOpen: () => {
-                const targetFile = this.app.vault.getAbstractFileByPath(file.path);
-                if (targetFile instanceof TFile) this.app.workspace.getLeaf().openFile(targetFile);
-            },
-            onExpand: async (contentEl, buttonEl) => {
-                contentEl.empty();
-                buttonEl.setText('Загрузка...');
-
-                let content = this.expandedContentCache.get(file.path);
-                if (!content) {
-                    const tFile = this.app.vault.getAbstractFileByPath(file.path);
-                    if (tFile instanceof TFile) {
-                        content = await this.app.vault.read(tFile);
-
-                        if (this.expandedContentCache.size >= this.EXPANDED_CONTENT_CACHE_LIMIT) {
-                            const oldestKey = this.expandedContentCache.keys().next().value;
-                            if (oldestKey) {
-                                this.expandedContentCache.delete(oldestKey);
-                            }
-                        }
-                        this.expandedContentCache.set(file.path, content);
-                    } else {
-                        content = 'Не удалось загрузить содержимое файла.';
+    private async loadAndRenderFeedContent(file: IndexedFile, contentEl: HTMLElement): Promise<void> {
+        contentEl.empty();
+        let content = this.expandedContentCache.get(file.path);
+        if (!content) {
+            const tFile = this.app.vault.getAbstractFileByPath(file.path);
+            if (tFile instanceof TFile) {
+                content = await this.app.vault.read(tFile);
+                if (this.expandedContentCache.size >= this.EXPANDED_CONTENT_CACHE_LIMIT) {
+                    const oldestKey = this.expandedContentCache.keys().next().value;
+                    if (oldestKey) {
+                        this.expandedContentCache.delete(oldestKey);
                     }
                 }
+                this.expandedContentCache.set(file.path, content);
+            } else {
+                content = 'Не удалось загрузить содержимое файла.';
+            }
+        }
+        if (!contentEl.isConnected) return;
+        contentEl.empty();
+        await MarkdownRenderer.render(this.app, content, contentEl, file.path, this);
+    }
 
-                await MarkdownRenderer.render(this.app, content, contentEl, file.path, this);
-                buttonEl.setText('Свернуть');
-            },
-        });
+    private toggleExpandAllFeed() {
+        const endIndex = this.stateManager.currentPage * this.settings.browserNotesPerPage;
+        const visibleFiles = this.stateManager.filteredFiles.slice(0, endIndex);
+        if (visibleFiles.length === 0) return;
+
+        const allExpanded = visibleFiles.every(f => this.expandedPaths.has(f.path));
+        if (allExpanded) {
+            visibleFiles.forEach(f => this.expandedPaths.delete(f.path));
+        } else {
+            visibleFiles.forEach(f => this.expandedPaths.add(f.path));
+        }
+        this.renderAll();
+    }
+
+    private renderFeedItem(file: IndexedFile) {
+        const isInitiallyExpanded = this.expandedPaths.has(file.path);
+        const { expandedContent, expandButton } = this.renderer.renderNoteFeedItem(
+            file,
+            this.stateManager.selectedFiles.has(file.path),
+            isInitiallyExpanded,
+            {
+                onSelectionChange: this.handleFileSelection.bind(this),
+                onOpen: () => {
+                    const targetFile = this.app.vault.getAbstractFileByPath(file.path);
+                    if (targetFile instanceof TFile) this.app.workspace.getLeaf().openFile(targetFile);
+                },
+                onToggleExpand: async (itemEl, contentEl, buttonEl) => {
+                    const willExpand = !this.expandedPaths.has(file.path);
+                    if (willExpand) {
+                        this.expandedPaths.add(file.path);
+                        itemEl.addClass('is-expanded');
+                        this.renderer.updateExpandButtonState(buttonEl, true, true);
+                        await this.loadAndRenderFeedContent(file, contentEl);
+                        if (buttonEl.isConnected) {
+                            this.renderer.updateExpandButtonState(buttonEl, true, false);
+                        }
+                    } else {
+                        this.expandedPaths.delete(file.path);
+                        itemEl.removeClass('is-expanded');
+                        this.renderer.updateExpandButtonState(buttonEl, false, false);
+                    }
+                    this.updateExpandAllButtonLabel();
+                },
+            }
+        );
+
+        if (isInitiallyExpanded) {
+            this.renderer.updateExpandButtonState(expandButton, true, true);
+            void this.loadAndRenderFeedContent(file, expandedContent).finally(() => {
+                if (expandButton.isConnected && this.expandedPaths.has(file.path)) {
+                    this.renderer.updateExpandButtonState(expandButton, true, false);
+                }
+            });
+        }
+    }
+
+    private updateExpandAllButtonLabel() {
+        const btn = this.containerEl.querySelector('.vnb-expand-all-btn') as HTMLButtonElement | null;
+        if (!btn) return;
+        const endIndex = this.stateManager.currentPage * this.settings.browserNotesPerPage;
+        const visibleFiles = this.stateManager.filteredFiles.slice(0, endIndex);
+        const allExpanded = visibleFiles.length > 0 && visibleFiles.every(f => this.expandedPaths.has(f.path));
+        btn.setText(allExpanded ? 'Свернуть все' : 'Развернуть все');
+        btn.setAttr('title', allExpanded ? 'Свернуть все видимые заметки' : 'Развернуть все видимые заметки');
     }
 
     private handleFileSelection(clickedFilePath: string, isShiftClick: boolean) {
@@ -426,6 +490,91 @@ export class VisualNoteBrowser extends ItemView {
             await this.acceptSuggestion(file);
         }
         new Notice(`Обработано ${filesToProcess.length} предложений.`);
+    }
+
+    private async ensureFolderExists(folderPath: string): Promise<void> {
+        const normalized = folderPath.trim().replace(/\\/g, '/').replace(/\/+$/g, '');
+        if (!normalized) return;
+        const exists = await this.app.vault.adapter.exists(normalized);
+        if (!exists) {
+            await this.app.vault.createFolder(normalized);
+        }
+    }
+
+    private async resolveUniqueTargetPath(folderPath: string, file: TFile): Promise<string> {
+        const ext = file.extension ? `.${file.extension}` : '';
+        const base = file.basename;
+        let candidate = `${folderPath}/${file.name}`;
+        let counter = 2;
+        while (await this.app.vault.adapter.exists(candidate)) {
+            candidate = `${folderPath}/${base} (${counter})${ext}`;
+            counter++;
+        }
+        return candidate;
+    }
+
+    private moveSelectedToFolder() {
+        const selectedPaths = Array.from(this.stateManager.selectedFiles);
+        if (selectedPaths.length === 0) {
+            new Notice('Файлы не выбраны.');
+            return;
+        }
+        new FolderPickerModal(this.app, 'move', selectedPaths.length, async (targetFolder) => {
+            if (targetFolder.includes('..') || targetFolder.startsWith('/')) {
+                new Notice(`Ошибка безопасности: недопустимый путь "${targetFolder}".`);
+                return;
+            }
+            let movedCount = 0;
+            try {
+                await this.ensureFolderExists(targetFolder);
+                for (const filePath of selectedPaths) {
+                    const targetFile = this.app.vault.getAbstractFileByPath(filePath);
+                    if (!(targetFile instanceof TFile)) continue;
+                    const desiredPath = `${targetFolder}/${targetFile.name}`;
+                    if (desiredPath === targetFile.path) continue;
+                    const newPath = await this.resolveUniqueTargetPath(targetFolder, targetFile);
+                    await this.app.fileManager.renameFile(targetFile, newPath);
+                    movedCount++;
+                }
+                this.stateManager.selectedFiles.clear();
+                new Notice(`Перемещено файлов в «${targetFolder}»: ${movedCount}.`);
+                await this.loadInitialData();
+            } catch (error) {
+                new Notice(`Ошибка перемещения: ${(error as Error).message}`);
+                Logger.error(error);
+            }
+        }).open();
+    }
+
+    private copySelectedToFolder() {
+        const selectedPaths = Array.from(this.stateManager.selectedFiles);
+        if (selectedPaths.length === 0) {
+            new Notice('Файлы не выбраны.');
+            return;
+        }
+        new FolderPickerModal(this.app, 'copy', selectedPaths.length, async (targetFolder) => {
+            if (targetFolder.includes('..') || targetFolder.startsWith('/')) {
+                new Notice(`Ошибка безопасности: недопустимый путь "${targetFolder}".`);
+                return;
+            }
+            let copiedCount = 0;
+            try {
+                await this.ensureFolderExists(targetFolder);
+                for (const filePath of selectedPaths) {
+                    const targetFile = this.app.vault.getAbstractFileByPath(filePath);
+                    if (!(targetFile instanceof TFile)) continue;
+                    const newPath = await this.resolveUniqueTargetPath(targetFolder, targetFile);
+                    await this.app.vault.copy(targetFile, newPath);
+                    copiedCount++;
+                }
+                this.stateManager.selectedFiles.clear();
+                new Notice(`Скопировано файлов в «${targetFolder}»: ${copiedCount}.`);
+                await this.loadInitialData();
+            } catch (error) {
+                new Notice(`Ошибка копирования: ${(error as Error).message}`);
+                Logger.error(error);
+            }
+        }).open();
     }
 
     private async deleteSelected() {

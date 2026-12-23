@@ -14,6 +14,7 @@
 import { VaultCortexSettings } from '../settings';
 import { IndexedFile } from '../indexer';
 import { BrowserState, SmartFilterOptions, ViewMode } from './types';
+import { matchesLowValueFilters } from './filters';
 import { DictionaryItem } from '../defaults';
 
 export interface ClusterGroup {
@@ -44,7 +45,10 @@ export class BrowserStateManager {
             sortField: settings.browserDefaultSortOrder,
             sortDirection: 'asc',
             viewMode: 'grid',
-            clusterFilterId: 'all', 
+            clusterFilterId: 'all',
+            maxSize: null,
+            maxQuality: null,
+            lowValuePreset: 'all',
         };
     }
     
@@ -88,6 +92,7 @@ export class BrowserStateManager {
                 if (this.state.contentType !== 'all' && metadata.content_type !== this.state.contentType) return false;
                 if (this.state.status !== 'all' && metadata.status !== this.state.status) return false;
                 if (this.state.project !== 'all' && metadata.project !== this.state.project) return false;
+                if (!matchesLowValueFilters(file, this.state)) return false;
                 return true;
             });
             this.sortFiles(this.filteredFiles);

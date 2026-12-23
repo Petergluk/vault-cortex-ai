@@ -1210,3 +1210,41 @@
         opacity: 0.7;
     }
 }
+
+.vnb-reset-cleanup-btn {
+    font-size: 0.85em;
+    padding: 3px 8px;
+}
+
+.vnb-expand-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+}
+
+.vnb-expand-btn.is-loading {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+.vnb-bulk-group .vnb-suggestion-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.vnb-bulk-group .vnb-suggestion-toggle .setting-item-info {
+    display: block;
+    margin-right: 0;
+    padding: 0;
+}
+
+.vnb-bulk-group .vnb-suggestion-toggle .setting-item-name {
+    font-size: 0.85em;
+    color: var(--text-muted);
+    white-space: nowrap;
+}

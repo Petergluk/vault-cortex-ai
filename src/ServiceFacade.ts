@@ -21,7 +21,7 @@ import { MetaAnalysisService } from './MetaAnalysisService';
 import { FilePatcher, PatchableField } from './FilePatcher';
 import VaultCortex from './main';
 import { ClusteringService, ClusterNamerPayload } from './ClusteringService';
-import { isFallbackClusterName, mergeClusterNames } from './utils/clusterNaming';
+import { computeCentroid, isFallbackClusterName, mergeClusterNames, selectRepresentativeSummaries } from './utils/clusterNaming';
 import { UXDialogs } from './utils/UXDialogs';
 import { planEmojiFilenameCleanup } from './utils/filenameCleaner';
 
@@ -100,12 +100,16 @@ export class ServiceFacade {
                 }
             });
 
-            const clustersPayload = clusterResult.clusterCentroids.map((_centroid, index) => {
+            const embeddingMap = new Map(filesWithEmbeddings.map(f => [f.file.path, f.vector]));
+            const clustersPayload = clusterResult.clusterCentroids.map((centroid, index) => {
                 const clusterFiles = clusterIdToFiles.get(index) || [];
-                const summaries = clusterFiles
-                    .map(f => f.metadata?.summary)
-                    .filter((s): s is string => !!s)
-                    .slice(0, 10);
+                const summaries = selectRepresentativeSummaries(
+                    clusterFiles.map(f => ({
+                        summary: f.metadata?.summary,
+                        vector: embeddingMap.get(f.path),
+                    })),
+                    centroid
+                );
 
                 return {
                     id: index,
@@ -183,12 +187,21 @@ export class ServiceFacade {
             return;
         }
 
+        const filesWithEmbeddings = await this.indexer.getFilesWithEmbeddings();
+        const embeddingMap = new Map(filesWithEmbeddings.map(f => [f.file.path, f.vector]));
         const clustersPayload: ClusterNamerPayload[] = targetIds.map(id => {
             const files = clusterIdToFiles.get(id) || [];
-            const summaries = files
-                .map(f => f.metadata?.summary)
-                .filter((s): s is string => !!s)
-                .slice(0, 10);
+            const vectors = files
+                .map(f => embeddingMap.get(f.path))
+                .filter((v): v is number[] => Array.isArray(v) && v.length > 0);
+            const centroid = computeCentroid(vectors);
+            const summaries = selectRepresentativeSummaries(
+                files.map(f => ({
+                    summary: f.metadata?.summary,
+                    vector: embeddingMap.get(f.path),
+                })),
+                centroid.length > 0 ? centroid : null
+            );
             return { id, size: files.length, summaries };
         }).filter(c => c.summaries.length > 0);
 

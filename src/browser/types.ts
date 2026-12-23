@@ -12,6 +12,9 @@
  */
 
 import { DictionaryItem } from '../defaults';
+import type { LowValuePreset } from './filters';
+
+export type { LowValuePreset };
 
 export const VIEW_TYPE_VISUAL_BROWSER = 'visual-note-browser';
 export const VIEW_TYPE_AI_SIDEBAR = 'ai-cortex-sidebar-view';
@@ -30,7 +33,10 @@ export interface BrowserState {
     sortDirection: SortDirection;
     viewMode: ViewMode;
     // Новый фильтр для кластеров (будет использоваться как временный фильтр)
-    clusterFilterId: number | 'all'; 
+    clusterFilterId: number | 'all';
+    maxSize: number | null;
+    maxQuality: number | null;
+    lowValuePreset: LowValuePreset;
 }
 
 export interface SmartFilterOptions {

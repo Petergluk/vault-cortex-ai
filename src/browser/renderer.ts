@@ -11,9 +11,9 @@
  * - 9.5.1 (2025-11-16): [FEATURE/CLUSTERING] Updated `renderClusterCard` to display AI-generated cluster name.
  */
 
-import { debounce, MarkdownRenderer, Setting } from 'obsidian';
+import { debounce, MarkdownRenderer, setIcon, Setting } from 'obsidian';
 import { IndexedFile } from '../indexer';
-import { BrowserState, SmartFilterOptions, ViewMode, SortField } from './types';
+import { BrowserState, SmartFilterOptions, ViewMode, SortField, LowValuePreset } from './types';
 import { DictionaryItem } from '../defaults';
 import { ClusterGroup } from './state';
 
@@ -102,6 +102,51 @@ export class BrowserRenderer {
             createDropdown('contentType', smartOptions.contentTypes, 'Все типы');
             createDropdown('status', smartOptions.statuses, 'Все статусы');
             createDropdown('project', smartOptions.projects, 'Все проекты');
+
+            const presetSetting = new Setting(rightGroup);
+            presetSetting.addDropdown(dd => {
+                dd.addOption('all', 'Все заметки');
+                dd.addOption('short_low_quality', 'Короткие / низкое качество');
+                dd.addOption('mojibake', 'Битая кодировка (mojibake)');
+                dd.addOption('media_stub', 'Видео/фото-заглушки');
+                dd.setValue(state.lowValuePreset);
+                dd.onChange(val => onStateChange('lowValuePreset', val as LowValuePreset));
+            });
+
+            const sizeSetting = new Setting(rightGroup);
+            sizeSetting.addDropdown(dd => {
+                dd.addOption('all', 'Любой размер');
+                dd.addOption('200', '≤ 200 Б');
+                dd.addOption('500', '≤ 500 Б');
+                dd.addOption('1024', '≤ 1 КБ');
+                dd.addOption('2048', '≤ 2 КБ');
+                dd.setValue(state.maxSize !== null ? String(state.maxSize) : 'all');
+                dd.onChange(val => onStateChange('maxSize', val === 'all' ? null : Number(val)));
+            });
+
+            const qualitySetting = new Setting(rightGroup);
+            qualitySetting.addDropdown(dd => {
+                dd.addOption('all', 'Любое качество');
+                dd.addOption('2', 'Качество ≤ 2');
+                dd.addOption('3', 'Качество ≤ 3');
+                dd.addOption('4', 'Качество ≤ 4');
+                dd.addOption('5', 'Качество ≤ 5');
+                dd.setValue(state.maxQuality !== null ? String(state.maxQuality) : 'all');
+                dd.onChange(val => onStateChange('maxQuality', val === 'all' ? null : Number(val)));
+            });
+
+            const hasCleanupFilter = state.lowValuePreset !== 'all' || state.maxSize !== null || state.maxQuality !== null;
+            if (hasCleanupFilter) {
+                const resetBtn = rightGroup.createEl('button', {
+                    text: 'Сбросить фильтры',
+                    cls: 'vnb-reset-cleanup-btn',
+                });
+                resetBtn.onClickEvent(() => {
+                    onStateChange('lowValuePreset', 'all');
+                    onStateChange('maxSize', null);
+                    onStateChange('maxQuality', null);
+                });
+            }
         }
 
         const viewModeSetting = new Setting(rightGroup);
@@ -138,19 +183,23 @@ export class BrowserRenderer {
             onSelectAll: () => void,
             onInvertSelection: () => void,
             onAcceptAll: () => void,
+            onMoveSelected: () => void,
+            onCopySelected: () => void,
             onDeleteSelected: () => void,
             onClearClusterFilter: () => void,
             onSynthesizeSelected: () => void,
             onRenameClusters: (onlyUnnamed: boolean) => void,
+            onToggleExpandAll?: () => void,
         },
-        clusterMeta?: { unnamedCount: number }
+        viewMeta?: { unnamedCount: number; allFeedExpanded?: boolean }
     ) {
         const bulkButtons = this.container.querySelector('.vnb-bulk-buttons');
         if (!bulkButtons) return;
         bulkButtons.empty();
 
         const isClusterGrid = state.viewMode === 'clusters';
-        const unnamedCount = clusterMeta?.unnamedCount ?? 0;
+        const unnamedCount = viewMeta?.unnamedCount ?? 0;
+        const allFeedExpanded = viewMeta?.allFeedExpanded ?? false;
 
         if (isClusterGrid) {
             const suffix = unnamedCount > 0 ? ` · без названия: ${unnamedCount}` : '';
@@ -181,6 +230,14 @@ export class BrowserRenderer {
                 leftSide.createEl('button', { text: '← К Кластерам' }).onClickEvent(handlers.onClearClusterFilter);
             }
 
+            if (state.viewMode === 'feed' && handlers.onToggleExpandAll && displayedCount > 0) {
+                const expandAllBtn = leftSide.createEl('button', {
+                    text: allFeedExpanded ? 'Свернуть все' : 'Развернуть все',
+                    cls: 'vnb-expand-all-btn',
+                });
+                expandAllBtn.setAttr('title', allFeedExpanded ? 'Свернуть все видимые заметки' : 'Развернуть все видимые заметки');
+                expandAllBtn.onClickEvent(handlers.onToggleExpandAll);
+            }
             leftSide.createEl('button', { text: 'Выделить все' }).onClickEvent(handlers.onSelectAll);
             leftSide.createEl('button', { text: 'Инвертировать' }).onClickEvent(handlers.onInvertSelection);
 
@@ -191,15 +248,29 @@ export class BrowserRenderer {
             }).onClickEvent(handlers.onSynthesizeSelected);
 
             leftSide.createEl('button', { text: '✅ Принять все' }).onClickEvent(handlers.onAcceptAll);
+            leftSide.createEl('button', {
+                text: '📁 Переместить…',
+                disabled: selectedCount === 0,
+            }).onClickEvent(handlers.onMoveSelected);
+            leftSide.createEl('button', {
+                text: '📄 Скопировать…',
+                disabled: selectedCount === 0,
+            }).onClickEvent(handlers.onCopySelected);
             leftSide.createEl('button', { text: '🗑️ Удалить', cls: 'mod-warning' }).onClickEvent(handlers.onDeleteSelected);
 
+            const suggestionTooltip = 'Показывает только файлы, для которых AI предложил папку для перемещения';
             const suggestionToggle = new Setting(rightSide)
-                .setName('Только с предложениями AI')
+                .setName('Только с AI-папкой')
                 .addToggle(t => {
                     t.setValue(state.showOnlyWithSuggestions);
+                    t.setTooltip(suggestionTooltip);
+                    t.toggleEl.setAttribute('title', suggestionTooltip);
+                    t.toggleEl.setAttribute('aria-label', suggestionTooltip);
                     t.onChange(val => onStateChange('showOnlyWithSuggestions', val));
                 });
-            suggestionToggle.nameEl.setAttr('aria-label', 'Показывает только файлы, для которых AI предложил папку для перемещения');
+            suggestionToggle.settingEl.addClass('vnb-suggestion-toggle');
+            suggestionToggle.settingEl.setAttribute('title', suggestionTooltip);
+            suggestionToggle.nameEl.setAttribute('aria-label', suggestionTooltip);
         }
 
         new Setting(rightSide).addButton(btn => btn
@@ -303,13 +374,16 @@ export class BrowserRenderer {
     public renderNoteFeedItem(
         file: IndexedFile,
         isSelected: boolean,
+        isExpanded: boolean,
         handlers: {
             onSelectionChange: (filePath: string, isShiftClick: boolean) => void,
             onOpen: () => void;
-            onExpand: (contentEl: HTMLElement, buttonEl: HTMLButtonElement) => Promise<void>;
+            onToggleExpand: (itemEl: HTMLElement, contentEl: HTMLElement, buttonEl: HTMLButtonElement) => Promise<void>;
         }
-    ) {
-        const item = this.grid.createDiv({ cls: `vnb-feed-item ${isSelected ? 'is-selected' : ''}` });
+    ): { item: HTMLElement; expandedContent: HTMLElement; expandButton: HTMLButtonElement } {
+        const item = this.grid.createDiv({
+            cls: `vnb-feed-item${isSelected ? ' is-selected' : ''}${isExpanded ? ' is-expanded' : ''}`,
+        });
 
         const mainContent = item.createDiv('vnb-feed-main');
         const checkbox = mainContent.createEl('input', { type: 'checkbox', cls: 'vnb-checkbox' });
@@ -329,27 +403,27 @@ export class BrowserRenderer {
         textContent.createEl('p', { text: previewText, cls: 'vnb-summary' });
 
         const actions = mainContent.createDiv('vnb-feed-actions');
-        const expandButton = actions.createEl('button', { text: 'Развернуть' });
-        
-        expandButton.createSpan('', (span) => { span.addClass('vnb-expand-icon'); span.setText('▼'); });
+        const expandButton = actions.createEl('button', { cls: 'vnb-expand-btn clickable-icon' });
+        this.updateExpandButtonState(expandButton, isExpanded);
 
         const expandedContent = item.createDiv('vnb-expanded-content');
 
         expandButton.onClickEvent(async (e) => {
             e.stopPropagation();
-            const isExpanded = item.classList.toggle('is-expanded');
-            const icon = expandButton.querySelector('.vnb-expand-icon') as HTMLElement;
-            if (isExpanded) {
-                icon.setText('▲');
-                await handlers.onExpand(expandedContent, expandButton);
-            } else {
-                icon.setText('▼');
-                expandButton.setText('Развернуть');
-                expandButton.appendChild(icon);
-            }
+            await handlers.onToggleExpand(item, expandedContent, expandButton);
         });
 
-        return item;
+        return { item, expandedContent, expandButton };
+    }
+
+    public updateExpandButtonState(buttonEl: HTMLButtonElement, isExpanded: boolean, isLoading: boolean = false) {
+        buttonEl.empty();
+        setIcon(buttonEl, isExpanded ? 'chevron-up' : 'chevron-down');
+        buttonEl.toggleClass('is-loading', isLoading);
+        const label = isLoading ? 'Загрузка…' : (isExpanded ? 'Свернуть заметку' : 'Развернуть заметку');
+        buttonEl.setAttr('aria-label', label);
+        buttonEl.setAttr('title', label);
+        buttonEl.setAttr('aria-expanded', isExpanded ? 'true' : 'false');
     }
 
     public renderSuggestion(card: HTMLElement, file: IndexedFile, onAccept: () => void, onReject: () => void) {
