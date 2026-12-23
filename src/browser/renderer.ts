@@ -603,6 +603,7 @@ export class BrowserRenderer {
         }
     ) {
         const card = this.grid.createDiv({ cls: `vnb-note-card ${isSelected ? 'is-selected' : ''}` });
+        card.dataset.filePath = file.path;
         card.onClickEvent(async (evt) => { if (!(evt.target as HTMLElement).closest('button, input, .vnb-tag')) handlers.onOpen(); });
 
         const header = card.createDiv('vnb-card-header');
@@ -662,11 +663,13 @@ export class BrowserRenderer {
             onSelectionChange: (filePath: string, isShiftClick: boolean) => void,
             onOpen: () => void;
             onToggleExpand: (itemEl: HTMLElement, contentEl: HTMLElement, buttonEl: HTMLButtonElement) => Promise<void>;
+            onQualityEdit?: () => void;
         }
     ): { item: HTMLElement; expandedContent: HTMLElement; expandButton: HTMLButtonElement } {
         const item = this.grid.createDiv({
             cls: `vnb-feed-item${isSelected ? ' is-selected' : ''}${isExpanded ? ' is-expanded' : ''}`,
         });
+        item.dataset.filePath = file.path;
 
         const mainContent = item.createDiv('vnb-feed-main');
         const checkbox = mainContent.createEl('input', { type: 'checkbox', cls: 'vnb-checkbox' });
@@ -682,8 +685,23 @@ export class BrowserRenderer {
 
         const summary = file.metadata?.summary;
         const cleanedContent = this._stripFrontmatter(file.content || '');
-        const previewText = summary ? `📝 ${summary}` : (cleanedContent.slice(0, 200) + '...' || 'Нет содержимого');
-        textContent.createEl('p', { text: previewText, cls: 'vnb-summary' });
+        const previewText = summary ? summary : (cleanedContent.slice(0, 200) + '...' || 'Нет содержимого');
+        const summaryEl = textContent.createEl('p', { cls: 'vnb-summary vnb-feed-summary' });
+        const qualityScore = file.metadata?.quality_score;
+        if (typeof qualityScore === 'number' && Number.isFinite(qualityScore)) {
+            const qualityBadge = summaryEl.createSpan({
+                text: `⭐ ${qualityScore}/10`,
+                cls: 'vnb-tag vnb-quality-tag vnb-feed-quality-badge vnb-clickable',
+            });
+            setTooltip(qualityBadge, 'Изменить оценку качества');
+            if (handlers.onQualityEdit) {
+                qualityBadge.onClickEvent((e) => {
+                    e.stopPropagation();
+                    handlers.onQualityEdit?.();
+                });
+            }
+        }
+        summaryEl.appendText(previewText);
 
         const actions = mainContent.createDiv('vnb-feed-actions');
         const expandButton = actions.createEl('button', { cls: 'vnb-expand-btn clickable-icon' });
@@ -697,6 +715,20 @@ export class BrowserRenderer {
         });
 
         return { item, expandedContent, expandButton };
+    }
+
+    public syncSelectionInPlace(selectedFiles: Set<string>) {
+        const items = this.grid.querySelectorAll<HTMLElement>('[data-file-path]');
+        items.forEach((el) => {
+            const filePath = el.dataset.filePath;
+            if (!filePath) return;
+            const isSelected = selectedFiles.has(filePath);
+            el.toggleClass('is-selected', isSelected);
+            const checkbox = el.querySelector<HTMLInputElement>('input.vnb-checkbox');
+            if (checkbox) {
+                checkbox.checked = isSelected;
+            }
+        });
     }
 
     public updateExpandAllButtonState(buttonEl: HTMLButtonElement, allExpanded: boolean) {

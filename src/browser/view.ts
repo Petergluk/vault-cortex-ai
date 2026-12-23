@@ -274,11 +274,6 @@ export class VisualNoteBrowser extends ItemView {
 
         const smartOptions = this.stateManager.applyFiltersAndSorting(this.currentFolderPath, this.specialModeFiles);
 
-        const selectedCount = this.stateManager.selectedFiles.size;
-        const displayedCount = this.stateManager.state.viewMode === 'clusters'
-            ? this.stateManager.clusteredGroups.length
-            : this.stateManager.filteredFiles.length;
-
         this.renderer.renderFilters(
             this.stateManager.state,
             smartOptions,
@@ -290,6 +285,18 @@ export class VisualNoteBrowser extends ItemView {
                 hasActiveFilters: this.stateManager.hasActiveFilters(),
             }
         );
+
+        this.updateBulkActionsBar();
+        this.renderVisibleFiles();
+    }
+
+    private updateBulkActionsBar() {
+        if (!this.renderer) return;
+
+        const selectedCount = this.stateManager.selectedFiles.size;
+        const displayedCount = this.stateManager.state.viewMode === 'clusters'
+            ? this.stateManager.clusteredGroups.length
+            : this.stateManager.filteredFiles.length;
 
         const unnamedCount = this.stateManager.state.viewMode === 'clusters'
             ? this.stateManager.clusteredGroups.filter(g => isFallbackClusterName(g.name, g.id)).length
@@ -318,8 +325,12 @@ export class VisualNoteBrowser extends ItemView {
             onRenameClusters: this.handleRenameClusters.bind(this),
             onToggleExpandAll: this.toggleExpandAllFeed.bind(this),
         }, { unnamedCount, allFeedExpanded });
+    }
 
-        this.renderVisibleFiles();
+    private syncSelectionUI() {
+        if (!this.renderer) return;
+        this.renderer.syncSelectionInPlace(this.stateManager.selectedFiles);
+        this.updateBulkActionsBar();
     }
 
     private renderVisibleFiles() {
@@ -477,6 +488,7 @@ export class VisualNoteBrowser extends ItemView {
                     const targetFile = this.app.vault.getAbstractFileByPath(file.path);
                     if (targetFile instanceof TFile) this.app.workspace.getLeaf().openFile(targetFile);
                 },
+                onQualityEdit: () => this.editQualityScore(file),
                 onToggleExpand: async (itemEl, contentEl, buttonEl) => {
                     const willExpand = !this.expandedPaths.has(file.path);
                     if (willExpand) {
@@ -518,17 +530,17 @@ export class VisualNoteBrowser extends ItemView {
 
     private handleFileSelection(clickedFilePath: string, isShiftClick: boolean) {
         this.stateManager.handleFileSelection(clickedFilePath, isShiftClick);
-        this.renderAll();
+        this.syncSelectionUI();
     }
 
     private handleSelectAll() {
         this.stateManager.handleSelectAll();
-        this.renderAll();
+        this.syncSelectionUI();
     }
 
     private handleInvertSelection() {
         this.stateManager.handleInvertSelection();
-        this.renderAll();
+        this.syncSelectionUI();
     }
 
     private async synthesizeSelected() {
