@@ -1,4 +1,4 @@
-export type LowValuePreset = 'all' | 'short_low_quality' | 'mojibake' | 'media_stub';
+export type LowValuePreset = 'all' | 'mojibake' | 'media_stub';
 
 export interface LowValueFilterCriteria {
     maxSize: number | null;
@@ -16,8 +16,6 @@ export interface FilterableNote {
     };
 }
 
-export const SHORT_NOTE_MAX_BYTES = 500;
-export const LOW_QUALITY_MAX_SCORE = 4;
 export const MEDIA_STUB_MAX_CHARS = 350;
 
 const FRONTMATTER_RE = /^---\s*[\s\S]*?---\s*/;
@@ -45,12 +43,18 @@ export function isMediaStub(text: string, size: number): boolean {
     return cleaned.length <= MEDIA_STUB_MAX_CHARS && MEDIA_STUB_KEYWORD_RE.test(cleaned);
 }
 
-export function isShortLowQuality(size: number, qualityScore?: number | null): boolean {
-    if (size <= SHORT_NOTE_MAX_BYTES) return true;
-    if (typeof qualityScore === 'number' && Number.isFinite(qualityScore) && qualityScore <= LOW_QUALITY_MAX_SCORE) {
-        return true;
+export function toggleMultiFilter(selected: string[], value: string): string[] {
+    if (!value) return [];
+    if (selected.includes(value)) {
+        return selected.filter(v => v !== value);
     }
-    return false;
+    return [...selected, value];
+}
+
+export function matchesMultiFilter(selected: string[], actual?: string | null): boolean {
+    if (!selected || selected.length === 0) return true;
+    if (!actual) return false;
+    return selected.includes(actual);
 }
 
 export function matchesLowValueFilters(file: FilterableNote, criteria: LowValueFilterCriteria): boolean {
@@ -66,9 +70,7 @@ export function matchesLowValueFilters(file: FilterableNote, criteria: LowValueF
         }
     }
 
-    if (criteria.lowValuePreset === 'short_low_quality') {
-        if (!isShortLowQuality(file.size, qualityScore)) return false;
-    } else if (criteria.lowValuePreset === 'mojibake') {
+    if (criteria.lowValuePreset === 'mojibake') {
         const combined = `${file.path || ''}\n${file.metadata?.summary || ''}\n${file.content || ''}`;
         if (!hasMojibake(combined)) return false;
     } else if (criteria.lowValuePreset === 'media_stub') {

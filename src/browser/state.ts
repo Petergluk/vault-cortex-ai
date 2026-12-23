@@ -14,7 +14,7 @@
 import { VaultCortexSettings } from '../settings';
 import { IndexedFile } from '../indexer';
 import { BrowserState, SmartFilterOptions, ViewMode } from './types';
-import { matchesLowValueFilters } from './filters';
+import { matchesLowValueFilters, matchesMultiFilter } from './filters';
 import { DictionaryItem } from '../defaults';
 
 export interface ClusterGroup {
@@ -39,9 +39,9 @@ export class BrowserStateManager {
         this.state = {
             searchQuery: '',
             showOnlyWithSuggestions: false,
-            contentType: 'all',
-            status: 'all',
-            project: 'all',
+            contentTypes: [],
+            statuses: [],
+            projects: [],
             sortField: settings.browserDefaultSortOrder,
             sortDirection: 'asc',
             viewMode: 'grid',
@@ -61,46 +61,85 @@ export class BrowserStateManager {
         this.currentPage = 1;
     }
 
+    public hasActiveFilters(): boolean {
+        return Boolean(
+            this.state.searchQuery.trim()
+            || this.state.showOnlyWithSuggestions
+            || this.state.contentTypes.length > 0
+            || this.state.statuses.length > 0
+            || this.state.projects.length > 0
+            || this.state.maxSize !== null
+            || this.state.maxQuality !== null
+            || this.state.lowValuePreset !== 'all'
+        );
+    }
+
+    public resetAllFilters() {
+        this.state.searchQuery = '';
+        this.state.showOnlyWithSuggestions = false;
+        this.state.contentTypes = [];
+        this.state.statuses = [];
+        this.state.projects = [];
+        this.state.maxSize = null;
+        this.state.maxQuality = null;
+        this.state.lowValuePreset = 'all';
+        this.currentPage = 1;
+    }
+
+    private matchesStandardFilters(file: IndexedFile): boolean {
+        const metadata = file.metadata || {};
+        if (this.state.showOnlyWithSuggestions && !metadata.suggested_path) return false;
+        if (this.state.searchQuery) {
+            const q = this.state.searchQuery.toLowerCase();
+            if (!file.path.toLowerCase().includes(q) && !(metadata.summary || file.content || '').toLowerCase().includes(q)) {
+                return false;
+            }
+        }
+        if (!matchesMultiFilter(this.state.contentTypes, metadata.content_type)) return false;
+        if (!matchesMultiFilter(this.state.statuses, metadata.status)) return false;
+        if (!matchesMultiFilter(this.state.projects, metadata.project)) return false;
+        if (!matchesLowValueFilters(file, this.state)) return false;
+        return true;
+    }
+
     public applyFiltersAndSorting(currentFolderPath: string | null, specialViewModeFiles?: IndexedFile[]): SmartFilterOptions {
+        let baseScope: IndexedFile[] = [];
+
         if (this.state.viewMode === 'clusters' && this.state.clusterFilterId === 'all') {
-             // В режиме 'clusters', мы работаем с полным набором, чтобы построить кластеры.
-             let filesInScope = currentFolderPath
-                ? this.allVaultFiles.filter(file => file.path.startsWith(currentFolderPath + '/'))
-                : this.allVaultFiles.filter(file => !this.settings.excludeFolders.some(folder => file.path.startsWith(folder)));
-             
-             // Игнорируем обычные фильтры, кроме folder/exclude, чтобы получить полный охват для кластеризации
-             this.filteredFiles = filesInScope.filter(file => file.metadata?.cluster_id !== undefined);
-             this.groupAndSortClusters(this.filteredFiles);
-             
-        } else if (this.state.clusterFilterId !== 'all') {
-            // Если активен фильтр по кластеру, мы игнорируем folderPath/search/other filters
-             this.filteredFiles = this.allVaultFiles.filter(file => file.metadata?.cluster_id === this.state.clusterFilterId);
-             this.sortFiles(this.filteredFiles);
-             
-        } else if (specialViewModeFiles) {
-            this.filteredFiles = [...specialViewModeFiles];
-            this.sortFiles(this.filteredFiles);
-        } else {
-            let filesInScope = currentFolderPath
+            baseScope = currentFolderPath
                 ? this.allVaultFiles.filter(file => file.path.startsWith(currentFolderPath + '/'))
                 : this.allVaultFiles.filter(file => !this.settings.excludeFolders.some(folder => file.path.startsWith(folder)));
 
-            this.filteredFiles = filesInScope.filter(file => {
-                const metadata = file.metadata || {};
-                if (this.state.showOnlyWithSuggestions && !metadata.suggested_path) return false;
-                if (this.state.searchQuery && !file.path.toLowerCase().includes(this.state.searchQuery.toLowerCase()) && !(metadata.summary || file.content || '').toLowerCase().includes(this.state.searchQuery.toLowerCase())) return false;
-                if (this.state.contentType !== 'all' && metadata.content_type !== this.state.contentType) return false;
-                if (this.state.status !== 'all' && metadata.status !== this.state.status) return false;
-                if (this.state.project !== 'all' && metadata.project !== this.state.project) return false;
-                if (!matchesLowValueFilters(file, this.state)) return false;
-                return true;
-            });
+            let clusterFiles = baseScope.filter(file => file.metadata?.cluster_id !== undefined);
+            if (this.state.searchQuery.trim()) {
+                const q = this.state.searchQuery.toLowerCase();
+                clusterFiles = clusterFiles.filter(file =>
+                    file.path.toLowerCase().includes(q)
+                    || (file.metadata?.summary || '').toLowerCase().includes(q)
+                );
+            }
+            this.filteredFiles = clusterFiles;
+            this.groupAndSortClusters(this.filteredFiles);
+        } else if (this.state.clusterFilterId !== 'all') {
+            baseScope = this.allVaultFiles.filter(file => file.metadata?.cluster_id === this.state.clusterFilterId);
+            this.filteredFiles = baseScope.filter(file => this.matchesStandardFilters(file));
+            this.sortFiles(this.filteredFiles);
+        } else if (specialViewModeFiles) {
+            baseScope = [...specialViewModeFiles];
+            this.filteredFiles = baseScope.filter(file => this.matchesStandardFilters(file));
+            this.sortFiles(this.filteredFiles);
+        } else {
+            baseScope = currentFolderPath
+                ? this.allVaultFiles.filter(file => file.path.startsWith(currentFolderPath + '/'))
+                : this.allVaultFiles.filter(file => !this.settings.excludeFolders.some(folder => file.path.startsWith(folder)));
+
+            this.filteredFiles = baseScope.filter(file => this.matchesStandardFilters(file));
             this.sortFiles(this.filteredFiles);
         }
-        
-        return this.generateSmartFilterOptions();
+
+        return this.generateSmartFilterOptions(baseScope);
     }
-    
+
     private groupAndSortClusters(files: IndexedFile[]) {
         const clusterMap = new Map<number, IndexedFile[]>();
         files.forEach(file => {
@@ -127,23 +166,27 @@ export class BrowserStateManager {
         }).sort((a, b) => b.count - a.count); // Сортируем по количеству файлов
     }
     
-    private generateSmartFilterOptions(): SmartFilterOptions {
+    private generateSmartFilterOptions(sourceFiles: IndexedFile[]): SmartFilterOptions {
         const smartOptions: SmartFilterOptions = { contentTypes: [], statuses: [], projects: [] };
         const seenContentTypes = new Set<string>();
         const seenStatuses = new Set<string>();
         const seenProjects = new Set<string>();
 
-        this.filteredFiles.forEach(file => {
+        sourceFiles.forEach(file => {
             if (file.metadata?.content_type) seenContentTypes.add(file.metadata.content_type);
             if (file.metadata?.status) seenStatuses.add(file.metadata.status);
             if (file.metadata?.project) seenProjects.add(file.metadata.project);
         });
 
-        // Convert sets to DictionaryItem arrays for the renderer
-        smartOptions.contentTypes = Array.from(seenContentTypes).map(name => ({ name, description: '' }));
-        smartOptions.statuses = Array.from(seenStatuses).map(name => ({ name, description: '' }));
-        smartOptions.projects = Array.from(seenProjects).map(name => ({ name, description: '' }));
-        
+        const toSortedItems = (set: Set<string>): DictionaryItem[] =>
+            Array.from(set)
+                .sort((a, b) => a.localeCompare(b, 'ru'))
+                .map(name => ({ name, description: '' }));
+
+        smartOptions.contentTypes = toSortedItems(seenContentTypes);
+        smartOptions.statuses = toSortedItems(seenStatuses);
+        smartOptions.projects = toSortedItems(seenProjects);
+
         return smartOptions;
     }
 

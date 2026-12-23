@@ -11,7 +11,7 @@
  * - 9.5.1 (2025-11-16): [FEATURE/CLUSTERING] Updated `renderClusterCard` to display AI-generated cluster name.
  */
 
-import { debounce, MarkdownRenderer, setIcon, Setting } from 'obsidian';
+import { debounce, MarkdownRenderer, Menu, setIcon, setTooltip, Setting } from 'obsidian';
 import { IndexedFile } from '../indexer';
 import { BrowserState, SmartFilterOptions, ViewMode, SortField, LowValuePreset } from './types';
 import { DictionaryItem } from '../defaults';
@@ -55,121 +55,352 @@ export class BrowserRenderer {
         return content.replace(yamlRegex, '').trim();
     }
 
+    private createIconButton(
+        parent: HTMLElement,
+        icon: string,
+        tooltip: string,
+        onClick: (evt: MouseEvent) => void,
+        options?: { cls?: string; active?: boolean; disabled?: boolean; ariaLabel?: string }
+    ): HTMLButtonElement {
+        const btn = parent.createEl('button', {
+            cls: `vnb-icon-btn clickable-icon${options?.active ? ' is-active' : ''}${options?.cls ? ` ${options.cls}` : ''}`,
+            attr: {
+                type: 'button',
+                'aria-label': options?.ariaLabel ?? tooltip,
+            },
+        });
+        btn.disabled = Boolean(options?.disabled);
+        setIcon(btn, icon);
+        setTooltip(btn, tooltip);
+        btn.onClickEvent((evt) => {
+            if (btn.disabled) return;
+            evt.stopPropagation();
+            onClick(evt);
+        });
+        return btn;
+    }
+
+    private openMultiSelectMenu(
+        evt: MouseEvent,
+        allLabel: string,
+        options: DictionaryItem[],
+        selected: string[],
+        onChange: (next: string[]) => void
+    ) {
+        const menu = new Menu();
+        menu.addItem(item => {
+            item.setTitle(allLabel)
+                .setChecked(selected.length === 0)
+                .onClick(() => onChange([]));
+        });
+        if (options.length > 0) {
+            menu.addSeparator();
+            options.forEach(opt => {
+                const isChecked = selected.includes(opt.name);
+                menu.addItem(item => {
+                    item.setTitle(opt.name)
+                        .setChecked(isChecked)
+                        .onClick(() => {
+                            const next = isChecked
+                                ? selected.filter(v => v !== opt.name)
+                                : [...selected, opt.name];
+                            onChange(next);
+                        });
+                });
+            });
+        }
+        menu.showAtMouseEvent(evt);
+    }
+
+    private openSortMenu(
+        evt: MouseEvent,
+        state: BrowserState,
+        onStateChange: (key: keyof BrowserState, value: any) => void
+    ) {
+        const menu = new Menu();
+        const fields: Array<{ value: SortField; label: string }> = [
+            { value: 'path', label: 'Путь файла' },
+            { value: 'created', label: 'Дата создания' },
+            { value: 'modified', label: 'Дата изменения' },
+            { value: 'size', label: 'Размер' },
+            { value: 'quality_score', label: 'Качество' },
+        ];
+        fields.forEach(f => {
+            menu.addItem(item => {
+                item.setTitle(f.label)
+                    .setChecked(state.sortField === f.value)
+                    .onClick(() => onStateChange('sortField', f.value));
+            });
+        });
+        menu.addSeparator();
+        menu.addItem(item => {
+            item.setTitle('По возрастанию')
+                .setIcon('arrow-up')
+                .setChecked(state.sortDirection === 'asc')
+                .onClick(() => onStateChange('sortDirection', 'asc'));
+        });
+        menu.addItem(item => {
+            item.setTitle('По убыванию')
+                .setIcon('arrow-down')
+                .setChecked(state.sortDirection === 'desc')
+                .onClick(() => onStateChange('sortDirection', 'desc'));
+        });
+        menu.showAtMouseEvent(evt);
+    }
+
+    private openSizeMenu(
+        evt: MouseEvent,
+        current: number | null,
+        onSelect: (val: number | null) => void
+    ) {
+        const menu = new Menu();
+        const options: Array<{ label: string; value: number | null }> = [
+            { label: 'Любой размер', value: null },
+            { label: '≤ 200 Б', value: 200 },
+            { label: '≤ 500 Б', value: 500 },
+            { label: '≤ 1 КБ', value: 1024 },
+            { label: '≤ 2 КБ', value: 2048 },
+            { label: '≤ 5 КБ', value: 5120 },
+        ];
+        options.forEach(opt => {
+            menu.addItem(item => {
+                item.setTitle(opt.label)
+                    .setChecked(current === opt.value)
+                    .onClick(() => onSelect(opt.value));
+            });
+        });
+        menu.showAtMouseEvent(evt);
+    }
+
+    private openQualityMenu(
+        evt: MouseEvent,
+        current: number | null,
+        onSelect: (val: number | null) => void
+    ) {
+        const menu = new Menu();
+        const options: Array<{ label: string; value: number | null }> = [
+            { label: 'Любое качество', value: null },
+            { label: 'Качество ≤ 1', value: 1 },
+            { label: 'Качество ≤ 2', value: 2 },
+            { label: 'Качество ≤ 3', value: 3 },
+            { label: 'Качество ≤ 4', value: 4 },
+            { label: 'Качество ≤ 5', value: 5 },
+            { label: 'Качество ≤ 6', value: 6 },
+        ];
+        options.forEach(opt => {
+            menu.addItem(item => {
+                item.setTitle(opt.label)
+                    .setChecked(current === opt.value)
+                    .onClick(() => onSelect(opt.value));
+            });
+        });
+        menu.showAtMouseEvent(evt);
+    }
+
+    private openSpecialPresetMenu(
+        evt: MouseEvent,
+        current: LowValuePreset,
+        onSelect: (val: LowValuePreset) => void
+    ) {
+        const menu = new Menu();
+        const options: Array<{ label: string; value: LowValuePreset }> = [
+            { label: 'Все заметки', value: 'all' },
+            { label: 'Битая кодировка (mojibake / U+FFFD)', value: 'mojibake' },
+            { label: 'Видео/фото-заглушки', value: 'media_stub' },
+        ];
+        options.forEach(opt => {
+            menu.addItem(item => {
+                item.setTitle(opt.label)
+                    .setChecked(current === opt.value)
+                    .onClick(() => onSelect(opt.value));
+            });
+        });
+        menu.showAtMouseEvent(evt);
+    }
+
+    private createMultiFilterChip(
+        parent: HTMLElement,
+        label: string,
+        allLabel: string,
+        options: DictionaryItem[],
+        selected: string[],
+        onChange: (next: string[]) => void
+    ) {
+        const count = selected.length;
+        const btn = parent.createEl('button', {
+            cls: `vnb-filter-chip${count > 0 ? ' is-active' : ''}`,
+            attr: { type: 'button' },
+        });
+        btn.createSpan({ text: count > 0 ? `${label} · ${count}` : label });
+        const chevron = btn.createSpan({ cls: 'vnb-chip-chevron' });
+        setIcon(chevron, 'chevron-down');
+        const tooltip = count > 0 ? `${label}: ${selected.join(', ')}` : `${allLabel} (можно выбрать несколько)`;
+        setTooltip(btn, tooltip);
+        btn.onClickEvent((evt) => {
+            evt.stopPropagation();
+            this.openMultiSelectMenu(evt, allLabel, options, selected, onChange);
+        });
+    }
+
     public renderFilters(
         state: BrowserState,
         smartOptions: SmartFilterOptions,
-        onStateChange: (key: keyof BrowserState, value: any) => void
+        onStateChange: (key: keyof BrowserState, value: any) => void,
+        navHandlers?: {
+            onResetFilters?: () => void;
+            onClearClusterFilter?: () => void;
+            onExitClusters?: () => void;
+            hasActiveFilters?: boolean;
+        }
     ) {
         const filterPanel = this.container.querySelector('.vnb-filters');
         if (!filterPanel) return;
         filterPanel.empty();
 
-        const leftGroup = filterPanel.createDiv('vnb-filter-group-left');
-        new Setting(leftGroup).addSearch(s => {
-            s.setPlaceholder('Поиск...');
-            s.setValue(state.searchQuery);
-            s.onChange(debounce((value) => onStateChange('searchQuery', value), 300, true));
-        });
+        const isClusterOverview = state.viewMode === 'clusters' && state.clusterFilterId === 'all';
+        const isInsideCluster = state.clusterFilterId !== 'all';
 
-        const sortSetting = new Setting(leftGroup);
-        sortSetting.addDropdown(dd => dd
-            .addOption('path', 'Путь файла')
-            .addOption('created', 'Дата создания')
-            .addOption('modified', 'Дата изменения')
-            .addOption('size', 'Размер')
-            .addOption('quality_score', 'Качество')
-            .setValue(state.sortField)
-            .onChange(value => onStateChange('sortField', value as SortField))
-        );
-        sortSetting.addButton(btn => btn
-            .setIcon(state.sortDirection === 'asc' ? 'arrow-up' : 'arrow-down')
-            .setTooltip(state.sortDirection === 'asc' ? 'По возрастанию' : 'По убыванию')
-            .onClick(() => onStateChange('sortDirection', state.sortDirection === 'asc' ? 'desc' : 'asc'))
-        );
+        const leftGroup = filterPanel.createDiv('vnb-filter-group-left');
+
+        if (isInsideCluster && navHandlers?.onClearClusterFilter) {
+            this.createIconButton(
+                leftGroup,
+                'arrow-left',
+                'Назад к тематическим столам',
+                navHandlers.onClearClusterFilter,
+                { cls: 'vnb-back-btn' }
+            );
+        } else if (isClusterOverview && navHandlers?.onExitClusters) {
+            this.createIconButton(
+                leftGroup,
+                'arrow-left',
+                'Выйти из тематических столов к заметкам',
+                navHandlers.onExitClusters,
+                { cls: 'vnb-back-btn' }
+            );
+        }
+
+        const searchInput = leftGroup.createEl('input', {
+            type: 'search',
+            cls: 'vnb-search-input',
+            attr: {
+                placeholder: isClusterOverview ? 'Поиск столов…' : 'Поиск…',
+                'aria-label': 'Поиск заметок',
+            },
+        });
+        searchInput.value = state.searchQuery;
+        const debouncedSearch = debounce((value: string) => onStateChange('searchQuery', value), 300, true);
+        searchInput.addEventListener('input', () => debouncedSearch(searchInput.value));
 
         const rightGroup = filterPanel.createDiv('vnb-filter-group-right');
 
-        if (state.viewMode !== 'clusters' || state.clusterFilterId !== 'all') {
-            const createDropdown = (key: keyof BrowserState, options: DictionaryItem[], placeholder: string) => {
-                new Setting(rightGroup).addDropdown(dropdown => {
-                    dropdown.addOption('all', placeholder);
-                    options.forEach(opt => dropdown.addOption(opt.name, opt.name));
-                    dropdown.setValue(state[key] as string);
-                    dropdown.onChange(value => onStateChange(key, value));
-                });
-            };
-    
-            createDropdown('contentType', smartOptions.contentTypes, 'Все типы');
-            createDropdown('status', smartOptions.statuses, 'Все статусы');
-            createDropdown('project', smartOptions.projects, 'Все проекты');
+        if (!isClusterOverview) {
+            this.createMultiFilterChip(
+                rightGroup,
+                'Типы',
+                'Все типы',
+                smartOptions.contentTypes,
+                state.contentTypes,
+                next => onStateChange('contentTypes', next)
+            );
+            this.createMultiFilterChip(
+                rightGroup,
+                'Статусы',
+                'Все статусы',
+                smartOptions.statuses,
+                state.statuses,
+                next => onStateChange('statuses', next)
+            );
+            this.createMultiFilterChip(
+                rightGroup,
+                'Проекты',
+                'Все проекты',
+                smartOptions.projects,
+                state.projects,
+                next => onStateChange('projects', next)
+            );
 
-            const presetSetting = new Setting(rightGroup);
-            presetSetting.addDropdown(dd => {
-                dd.addOption('all', 'Все заметки');
-                dd.addOption('short_low_quality', 'Короткие / низкое качество');
-                dd.addOption('mojibake', 'Битая кодировка (mojibake)');
-                dd.addOption('media_stub', 'Видео/фото-заглушки');
-                dd.setValue(state.lowValuePreset);
-                dd.onChange(val => onStateChange('lowValuePreset', val as LowValuePreset));
-            });
+            const divider = rightGroup.createDiv('vnb-toolbar-divider');
+            divider.setAttr('aria-hidden', 'true');
 
-            const sizeSetting = new Setting(rightGroup);
-            sizeSetting.addDropdown(dd => {
-                dd.addOption('all', 'Любой размер');
-                dd.addOption('200', '≤ 200 Б');
-                dd.addOption('500', '≤ 500 Б');
-                dd.addOption('1024', '≤ 1 КБ');
-                dd.addOption('2048', '≤ 2 КБ');
-                dd.setValue(state.maxSize !== null ? String(state.maxSize) : 'all');
-                dd.onChange(val => onStateChange('maxSize', val === 'all' ? null : Number(val)));
-            });
+            const sizeLabel = state.maxSize !== null
+                ? `Размер: ≤ ${state.maxSize >= 1024 ? `${Math.round(state.maxSize / 1024)} КБ` : `${state.maxSize} Б`}`
+                : 'Фильтр по размеру';
+            this.createIconButton(
+                rightGroup,
+                'hard-drive',
+                sizeLabel,
+                evt => this.openSizeMenu(evt, state.maxSize, val => onStateChange('maxSize', val)),
+                { active: state.maxSize !== null }
+            );
 
-            const qualitySetting = new Setting(rightGroup);
-            qualitySetting.addDropdown(dd => {
-                dd.addOption('all', 'Любое качество');
-                dd.addOption('2', 'Качество ≤ 2');
-                dd.addOption('3', 'Качество ≤ 3');
-                dd.addOption('4', 'Качество ≤ 4');
-                dd.addOption('5', 'Качество ≤ 5');
-                dd.setValue(state.maxQuality !== null ? String(state.maxQuality) : 'all');
-                dd.onChange(val => onStateChange('maxQuality', val === 'all' ? null : Number(val)));
-            });
+            const qualityLabel = state.maxQuality !== null
+                ? `Качество: ≤ ${state.maxQuality}`
+                : 'Фильтр по качеству';
+            this.createIconButton(
+                rightGroup,
+                'star',
+                qualityLabel,
+                evt => this.openQualityMenu(evt, state.maxQuality, val => onStateChange('maxQuality', val)),
+                { active: state.maxQuality !== null }
+            );
 
-            const hasCleanupFilter = state.lowValuePreset !== 'all' || state.maxSize !== null || state.maxQuality !== null;
-            if (hasCleanupFilter) {
-                const resetBtn = rightGroup.createEl('button', {
-                    text: 'Сбросить фильтры',
-                    cls: 'vnb-reset-cleanup-btn',
-                });
-                resetBtn.onClickEvent(() => {
-                    onStateChange('lowValuePreset', 'all');
-                    onStateChange('maxSize', null);
-                    onStateChange('maxQuality', null);
-                });
+            const specialLabel = state.lowValuePreset === 'mojibake'
+                ? 'Спецфильтр: битая кодировка'
+                : state.lowValuePreset === 'media_stub'
+                    ? 'Спецфильтр: видео/фото-заглушки'
+                    : 'Спецфильтры (битая кодировка, видео-заглушки)';
+            this.createIconButton(
+                rightGroup,
+                'file-warning',
+                specialLabel,
+                evt => this.openSpecialPresetMenu(evt, state.lowValuePreset, val => onStateChange('lowValuePreset', val)),
+                { active: state.lowValuePreset !== 'all' }
+            );
+
+            if (navHandlers?.hasActiveFilters && navHandlers.onResetFilters) {
+                this.createIconButton(
+                    rightGroup,
+                    'rotate-ccw',
+                    'Сбросить все фильтры',
+                    navHandlers.onResetFilters,
+                    { cls: 'vnb-reset-filters-btn' }
+                );
             }
+
+            const sortTooltip = `Сортировка (${state.sortDirection === 'asc' ? 'по возрастанию' : 'по убыванию'})`;
+            this.createIconButton(
+                rightGroup,
+                'arrow-up-down',
+                sortTooltip,
+                evt => this.openSortMenu(evt, state, onStateChange)
+            );
         }
 
-        const viewModeSetting = new Setting(rightGroup);
-        viewModeSetting.controlEl.addClass('vnb-view-mode-toggle');
-        
-        viewModeSetting.addButton(btn => btn
-            .setIcon('boxes') // FIX: Used an existing icon name
-            .setTooltip('Тематические столы (Кластеры)')
-            .onClick(() => onStateChange('viewMode', 'clusters'))
-            .setDisabled(state.viewMode === 'clusters')
-        );
+        const viewDivider = rightGroup.createDiv('vnb-toolbar-divider');
+        viewDivider.setAttr('aria-hidden', 'true');
 
-        viewModeSetting.addButton(btn => btn
-            .setIcon('layout-grid')
-            .setTooltip('Режим сетки')
-            .onClick(() => onStateChange('viewMode', 'grid'))
-            .setDisabled(state.viewMode === 'grid')
+        const viewGroup = rightGroup.createDiv('vnb-view-mode-group');
+        this.createIconButton(
+            viewGroup,
+            'boxes',
+            state.viewMode === 'clusters' ? 'Выйти из тематических столов' : 'Тематические столы (Кластеры)',
+            () => onStateChange('viewMode', state.viewMode === 'clusters' ? 'grid' : 'clusters'),
+            { active: state.viewMode === 'clusters' }
         );
-        viewModeSetting.addButton(btn => btn
-            .setIcon('list')
-            .setTooltip('Режим ленты')
-            .onClick(() => onStateChange('viewMode', 'feed'))
-            .setDisabled(state.viewMode === 'feed')
+        this.createIconButton(
+            viewGroup,
+            'layout-grid',
+            'Режим сетки',
+            () => onStateChange('viewMode', 'grid'),
+            { active: state.viewMode === 'grid' && state.clusterFilterId === 'all' }
+        );
+        this.createIconButton(
+            viewGroup,
+            'list',
+            'Режим ленты',
+            () => onStateChange('viewMode', 'feed'),
+            { active: state.viewMode === 'feed' && state.clusterFilterId === 'all' }
         );
     }
 
@@ -202,81 +433,109 @@ export class BrowserRenderer {
         const allFeedExpanded = viewMeta?.allFeedExpanded ?? false;
 
         if (isClusterGrid) {
-            const suffix = unnamedCount > 0 ? ` · без названия: ${unnamedCount}` : '';
-            this.stats.setText(`Тематических столов: ${displayedCount}${suffix}`);
+            const suffix = unnamedCount > 0 ? ` · пустых: ${unnamedCount}` : '';
+            this.stats.setText(`Столов: ${displayedCount}${suffix}`);
         } else if (state.clusterFilterId !== 'all') {
-            this.stats.setText(`Файлов в кластере: ${displayedCount}. Выбрано: ${selectedCount}`);
+            this.stats.setText(`Кластер: ${displayedCount} · выбр. ${selectedCount}`);
         } else {
-            this.stats.setText(`Выбрано: ${selectedCount} из ${displayedCount}`);
+            this.stats.setText(`${selectedCount} / ${displayedCount}`);
         }
 
         const leftSide = bulkButtons.createDiv('vnb-bulk-group');
-        const rightSide = bulkButtons.createDiv('vnb-bulk-group');
+        const rightSide = bulkButtons.createDiv('vnb-bulk-group vnb-bulk-group-right');
 
         if (isClusterGrid) {
             if (unnamedCount > 0) {
-                leftSide.createEl('button', {
-                    text: `✨ Назвать пустые (${unnamedCount})`,
+                const btn = leftSide.createEl('button', {
+                    text: `Назвать пустые (${unnamedCount})`,
                     cls: 'vnb-cluster-action-btn',
-                }).onClickEvent(() => handlers.onRenameClusters(true));
+                });
+                btn.onClickEvent(() => handlers.onRenameClusters(true));
             }
             if (displayedCount > 0) {
-                leftSide.createEl('button', {
-                    text: unnamedCount === displayedCount ? 'Переименовать все (AI)' : '✨ Переименовать все',
-                }).onClickEvent(() => handlers.onRenameClusters(false));
+                this.createIconButton(
+                    leftSide,
+                    'sparkles',
+                    unnamedCount === displayedCount ? 'Переименовать все столы (AI)' : 'Переименовать все столы заново (AI)',
+                    () => handlers.onRenameClusters(false)
+                );
             }
         } else {
             if (state.clusterFilterId !== 'all') {
-                leftSide.createEl('button', { text: '← К Кластерам' }).onClickEvent(handlers.onClearClusterFilter);
+                this.createIconButton(
+                    leftSide,
+                    'arrow-left',
+                    'Вернуться к тематическим столам',
+                    handlers.onClearClusterFilter
+                );
             }
 
             if (state.viewMode === 'feed' && handlers.onToggleExpandAll && displayedCount > 0) {
-                const expandAllBtn = leftSide.createEl('button', {
-                    text: allFeedExpanded ? 'Свернуть все' : 'Развернуть все',
-                    cls: 'vnb-expand-all-btn',
-                });
-                expandAllBtn.setAttr('title', allFeedExpanded ? 'Свернуть все видимые заметки' : 'Развернуть все видимые заметки');
-                expandAllBtn.onClickEvent(handlers.onToggleExpandAll);
+                this.createIconButton(
+                    leftSide,
+                    allFeedExpanded ? 'chevrons-up' : 'chevrons-down',
+                    allFeedExpanded ? 'Свернуть все видимые заметки' : 'Развернуть все видимые заметки',
+                    handlers.onToggleExpandAll,
+                    { cls: 'vnb-expand-all-btn' }
+                );
             }
-            leftSide.createEl('button', { text: 'Выделить все' }).onClickEvent(handlers.onSelectAll);
-            leftSide.createEl('button', { text: 'Инвертировать' }).onClickEvent(handlers.onInvertSelection);
 
-            leftSide.createEl('button', {
-                text: '🔀 Синтезировать',
-                cls: 'mod-cta',
-                disabled: selectedCount < 2
-            }).onClickEvent(handlers.onSynthesizeSelected);
+            this.createIconButton(leftSide, 'check-square', 'Выделить все', handlers.onSelectAll);
+            this.createIconButton(leftSide, 'arrow-left-right', 'Инвертировать выделение', handlers.onInvertSelection);
 
-            leftSide.createEl('button', { text: '✅ Принять все' }).onClickEvent(handlers.onAcceptAll);
-            leftSide.createEl('button', {
-                text: '📁 Переместить…',
-                disabled: selectedCount === 0,
-            }).onClickEvent(handlers.onMoveSelected);
-            leftSide.createEl('button', {
-                text: '📄 Скопировать…',
-                disabled: selectedCount === 0,
-            }).onClickEvent(handlers.onCopySelected);
-            leftSide.createEl('button', { text: '🗑️ Удалить', cls: 'mod-warning' }).onClickEvent(handlers.onDeleteSelected);
+            const sep1 = leftSide.createDiv('vnb-toolbar-divider');
+            sep1.setAttr('aria-hidden', 'true');
 
-            const suggestionTooltip = 'Показывает только файлы, для которых AI предложил папку для перемещения';
-            const suggestionToggle = new Setting(rightSide)
-                .setName('Только с AI-папкой')
+            this.createIconButton(
+                leftSide,
+                'git-merge',
+                selectedCount < 2 ? 'Синтезировать (выберите минимум 2 заметки)' : `Синтезировать (${selectedCount})`,
+                handlers.onSynthesizeSelected,
+                { cls: 'mod-cta vnb-icon-cta', disabled: selectedCount < 2 }
+            );
+            this.createIconButton(
+                leftSide,
+                'check-check',
+                'Принять все предложения AI для выделенных заметок',
+                handlers.onAcceptAll
+            );
+            this.createIconButton(
+                leftSide,
+                'folder-input',
+                selectedCount === 0 ? 'Переместить в папку…' : `Переместить в папку (${selectedCount})…`,
+                handlers.onMoveSelected,
+                { disabled: selectedCount === 0 }
+            );
+            this.createIconButton(
+                leftSide,
+                'copy',
+                selectedCount === 0 ? 'Скопировать в папку…' : `Скопировать в папку (${selectedCount})…`,
+                handlers.onCopySelected,
+                { disabled: selectedCount === 0 }
+            );
+            this.createIconButton(
+                leftSide,
+                'trash-2',
+                selectedCount === 0 ? 'Удалить выделенные' : `Удалить (${selectedCount})`,
+                handlers.onDeleteSelected,
+                { cls: 'mod-warning vnb-icon-danger', disabled: selectedCount === 0 }
+            );
+
+            const suggestionTooltip = 'Только с предложенной AI-папкой';
+            new Setting(rightSide)
+                .setName(suggestionTooltip)
                 .addToggle(t => {
                     t.setValue(state.showOnlyWithSuggestions);
                     t.setTooltip(suggestionTooltip);
-                    t.toggleEl.setAttribute('title', suggestionTooltip);
-                    t.toggleEl.setAttribute('aria-label', suggestionTooltip);
                     t.onChange(val => onStateChange('showOnlyWithSuggestions', val));
                 });
-            suggestionToggle.settingEl.addClass('vnb-suggestion-toggle');
-            suggestionToggle.settingEl.setAttribute('title', suggestionTooltip);
-            suggestionToggle.nameEl.setAttribute('aria-label', suggestionTooltip);
         }
 
-        new Setting(rightSide).addButton(btn => btn
-            .setIcon('refresh-cw')
-            .setTooltip('Обновить список файлов из хранилища')
-            .onClick(handlers.onRefresh)
+        this.createIconButton(
+            rightSide,
+            'refresh-cw',
+            'Обновить список файлов из хранилища',
+            handlers.onRefresh
         );
     }
 
@@ -347,9 +606,9 @@ export class BrowserRenderer {
             return tag;
         };
 
-        if (file.metadata?.content_type) createTag(file.metadata.content_type, 'contentType', file.metadata.content_type);
-        if (file.metadata?.status) createTag(file.metadata.status, 'status', file.metadata.status);
-        if (file.metadata?.project) createTag(`🚀 ${file.metadata.project}`, 'project', file.metadata.project);
+        if (file.metadata?.content_type) createTag(file.metadata.content_type, 'contentTypes', file.metadata.content_type);
+        if (file.metadata?.status) createTag(file.metadata.status, 'statuses', file.metadata.status);
+        if (file.metadata?.project) createTag(`🚀 ${file.metadata.project}`, 'projects', file.metadata.project);
         
         // FIX: Check state.clusterFilterId
         if (file.metadata?.cluster_id !== undefined && state.clusterFilterId === 'all') {
@@ -416,13 +675,21 @@ export class BrowserRenderer {
         return { item, expandedContent, expandButton };
     }
 
+    public updateExpandAllButtonState(buttonEl: HTMLButtonElement, allExpanded: boolean) {
+        buttonEl.empty();
+        setIcon(buttonEl, allExpanded ? 'chevrons-up' : 'chevrons-down');
+        const label = allExpanded ? 'Свернуть все видимые заметки' : 'Развернуть все видимые заметки';
+        buttonEl.setAttr('aria-label', label);
+        setTooltip(buttonEl, label);
+    }
+
     public updateExpandButtonState(buttonEl: HTMLButtonElement, isExpanded: boolean, isLoading: boolean = false) {
         buttonEl.empty();
         setIcon(buttonEl, isExpanded ? 'chevron-up' : 'chevron-down');
         buttonEl.toggleClass('is-loading', isLoading);
         const label = isLoading ? 'Загрузка…' : (isExpanded ? 'Свернуть заметку' : 'Развернуть заметку');
         buttonEl.setAttr('aria-label', label);
-        buttonEl.setAttr('title', label);
+        setTooltip(buttonEl, label);
         buttonEl.setAttr('aria-expanded', isExpanded ? 'true' : 'false');
     }
 

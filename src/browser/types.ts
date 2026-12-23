@@ -26,9 +26,9 @@ export type ViewMode = 'grid' | 'feed' | 'clusters'; // <-- НОВОЕ ЗНАЧ�
 export interface BrowserState {
     searchQuery: string;
     showOnlyWithSuggestions: boolean;
-    contentType: string;
-    status: string;
-    project: string;
+    contentTypes: string[];
+    statuses: string[];
+    projects: string[];
     sortField: SortField;
     sortDirection: SortDirection;
     viewMode: ViewMode;

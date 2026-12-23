@@ -12,7 +12,7 @@
  */
 
 import { Logger } from '../utils/logger';
-import { App, ItemView, TFile, WorkspaceLeaf, Notice, MarkdownRenderer } from 'obsidian';
+import { App, ItemView, Menu, TFile, WorkspaceLeaf, Notice, MarkdownRenderer } from 'obsidian';
 import { VaultIndexer, IndexedFile } from '../indexer';
 import { VaultCortexSettings } from '../settings';
 import { AIEnrichmentEngine } from '../engine';
@@ -25,6 +25,7 @@ import VaultCortex from '../main';
 import { VaultCortexEventEmitter } from '../utils/EventEmitter';
 import { UXDialogs } from '../utils/UXDialogs';
 import { isFallbackClusterName } from '../utils/clusterNaming';
+import { toggleMultiFilter } from './filters';
 
 export { VIEW_TYPE_VISUAL_BROWSER };
 
@@ -80,6 +81,61 @@ export class VisualNoteBrowser extends ItemView {
     }
     getIcon(): string { return 'layout-grid'; }
 
+    onPaneMenu(menu: Menu, source: string) {
+        super.onPaneMenu(menu, source);
+        const state = this.stateManager.state;
+        const isClusters = state.viewMode === 'clusters';
+
+        menu.addItem(item => {
+            item.setTitle('Обновить список')
+                .setIcon('refresh-cw')
+                .onClick(() => this.loadInitialData());
+        });
+        menu.addSeparator();
+        menu.addItem(item => {
+            item.setTitle('Тематические столы (Кластеры)')
+                .setIcon('boxes')
+                .setChecked(isClusters)
+                .onClick(() => this.handleStateChange('viewMode', isClusters ? 'grid' : 'clusters'));
+        });
+        menu.addItem(item => {
+            item.setTitle('Режим сетки')
+                .setIcon('layout-grid')
+                .setChecked(state.viewMode === 'grid' && state.clusterFilterId === 'all')
+                .onClick(() => this.handleStateChange('viewMode', 'grid'));
+        });
+        menu.addItem(item => {
+            item.setTitle('Режим ленты')
+                .setIcon('list')
+                .setChecked(state.viewMode === 'feed' && state.clusterFilterId === 'all')
+                .onClick(() => this.handleStateChange('viewMode', 'feed'));
+        });
+        if (this.stateManager.hasActiveFilters()) {
+            menu.addSeparator();
+            menu.addItem(item => {
+                item.setTitle('Сбросить все фильтры')
+                    .setIcon('rotate-ccw')
+                    .onClick(() => this.handleResetFilters());
+            });
+        }
+        if (isClusters) {
+            const unnamedCount = this.stateManager.clusteredGroups.filter(g => isFallbackClusterName(g.name, g.id)).length;
+            menu.addSeparator();
+            if (unnamedCount > 0) {
+                menu.addItem(item => {
+                    item.setTitle(`Назвать пустые столы (${unnamedCount})`)
+                        .setIcon('sparkles')
+                        .onClick(() => this.handleRenameClusters(true));
+                });
+            }
+            menu.addItem(item => {
+                item.setTitle('Переименовать все столы (AI)')
+                    .setIcon('wand-2')
+                    .onClick(() => this.handleRenameClusters(false));
+            });
+        }
+    }
+
     async onOpen() {
         const container = this.containerEl.children[1] as HTMLElement;
         container.addClass('vcai-visual-browser');
@@ -110,9 +166,12 @@ export class VisualNoteBrowser extends ItemView {
         this.currentFolderPath = null;
         this.specialViewModeTitle = `Специальный режим: Похожие на "${sourceFileName}"`;
         this.stateManager.handleStateChange('searchQuery', '');
-        this.stateManager.handleStateChange('contentType', 'all');
-        this.stateManager.handleStateChange('status', 'all');
-        this.stateManager.handleStateChange('project', 'all');
+        this.stateManager.handleStateChange('contentTypes', []);
+        this.stateManager.handleStateChange('statuses', []);
+        this.stateManager.handleStateChange('projects', []);
+        this.stateManager.handleStateChange('maxSize', null);
+        this.stateManager.handleStateChange('maxQuality', null);
+        this.stateManager.handleStateChange('lowValuePreset', 'all');
         this.stateManager.state.clusterFilterId = 'all';
 
         this.specialModeFiles = similarFiles.map(item => item.file);
@@ -126,8 +185,30 @@ export class VisualNoteBrowser extends ItemView {
 
     async setState(viewState: any) {
         if (viewState) {
-            this.currentFolderPath = viewState.currentFolderPath;
-            Object.assign(this.stateManager.state, viewState.state);
+            this.currentFolderPath = viewState.currentFolderPath ?? null;
+            const incoming = viewState.state ? { ...viewState.state } : {};
+            if ('contentType' in incoming) {
+                if (!Array.isArray(incoming.contentTypes)) {
+                    incoming.contentTypes = incoming.contentType && incoming.contentType !== 'all' ? [incoming.contentType] : [];
+                }
+                delete incoming.contentType;
+            }
+            if ('status' in incoming) {
+                if (!Array.isArray(incoming.statuses)) {
+                    incoming.statuses = incoming.status && incoming.status !== 'all' ? [incoming.status] : [];
+                }
+                delete incoming.status;
+            }
+            if ('project' in incoming) {
+                if (!Array.isArray(incoming.projects)) {
+                    incoming.projects = incoming.project && incoming.project !== 'all' ? [incoming.project] : [];
+                }
+                delete incoming.project;
+            }
+            if (incoming.lowValuePreset === 'short_low_quality') {
+                incoming.lowValuePreset = 'all';
+            }
+            Object.assign(this.stateManager.state, incoming);
             this.specialViewModeTitle = null;
             this.specialModeFiles = undefined;
             await this.renderAll();
@@ -173,6 +254,12 @@ export class VisualNoteBrowser extends ItemView {
         this.app.workspace.trigger('layout-change');
     }
 
+    private handleResetFilters() {
+        this.stateManager.resetAllFilters();
+        this.renderAll();
+        this.app.workspace.trigger('layout-change');
+    }
+
     private handleClearClusterFilter() {
         this.stateManager.handleStateChange('viewMode', 'clusters');
         this.stateManager.handleStateChange('clusterFilterId', 'all');
@@ -191,7 +278,17 @@ export class VisualNoteBrowser extends ItemView {
             ? this.stateManager.clusteredGroups.length
             : this.stateManager.filteredFiles.length;
 
-        this.renderer.renderFilters(this.stateManager.state, smartOptions, this.handleStateChange.bind(this));
+        this.renderer.renderFilters(
+            this.stateManager.state,
+            smartOptions,
+            this.handleStateChange.bind(this),
+            {
+                onResetFilters: this.handleResetFilters.bind(this),
+                onClearClusterFilter: this.handleClearClusterFilter.bind(this),
+                onExitClusters: () => this.handleStateChange('viewMode', 'grid'),
+                hasActiveFilters: this.stateManager.hasActiveFilters(),
+            }
+        );
 
         const unnamedCount = this.stateManager.state.viewMode === 'clusters'
             ? this.stateManager.clusteredGroups.filter(g => isFallbackClusterName(g.name, g.id)).length
@@ -292,6 +389,9 @@ export class VisualNoteBrowser extends ItemView {
                     this.stateManager.handleStateChange('viewMode', 'grid');
                     this.stateManager.handleStateChange('clusterFilterId', Number(value));
                     this.renderAll();
+                } else if (type === 'contentTypes' || type === 'statuses' || type === 'projects') {
+                    const next = toggleMultiFilter(this.stateManager.state[type], value);
+                    this.handleStateChange(type, next);
                 } else {
                     this.handleStateChange(type, value);
                 }
@@ -390,8 +490,7 @@ export class VisualNoteBrowser extends ItemView {
         const endIndex = this.stateManager.currentPage * this.settings.browserNotesPerPage;
         const visibleFiles = this.stateManager.filteredFiles.slice(0, endIndex);
         const allExpanded = visibleFiles.length > 0 && visibleFiles.every(f => this.expandedPaths.has(f.path));
-        btn.setText(allExpanded ? 'Свернуть все' : 'Развернуть все');
-        btn.setAttr('title', allExpanded ? 'Свернуть все видимые заметки' : 'Развернуть все видимые заметки');
+        this.renderer.updateExpandAllButtonState(btn, allExpanded);
     }
 
     private handleFileSelection(clickedFilePath: string, isShiftClick: boolean) {
