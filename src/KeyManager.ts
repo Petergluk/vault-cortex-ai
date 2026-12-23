@@ -128,7 +128,7 @@ export function classifyKeyError(error: Error): 'invalid' | 'quota' | 'network' 
         msg.includes('high demand') ||
         msg.includes('overloaded') ||
         msg.includes('deadline') ||
-        /(500|502|503|504)/.test(msg)
+        /\b(500|502|503|504)\b/.test(msg)
     ) {
         return 'network';
     }
@@ -159,8 +159,10 @@ export class KeyManager {
                     ? Math.ceil((k.cooldownUntil - now) / 1000)
                     : 0,
             }));
-            const signature = JSON.stringify(summary.map(({ cooldownLeftSec, ...rest }) => ({
-                ...rest,
+            const signature = JSON.stringify(summary.map(({ name, key, enabled, cooldownLeftSec }) => ({
+                name,
+                key,
+                enabled,
                 cooling: cooldownLeftSec > 0,
             })));
             if (signature !== this.lastPoolSignature || now - this.lastPoolLogAt >= 60_000) {
@@ -203,7 +205,10 @@ export class KeyManager {
         const now = Date.now();
         const kind = classifyKeyError(error);
         if (kind === 'network') {
-            Logger.warn(`[KeyManager] Сетевой сбой / перегрузка сервера на ключе "${key.name}" — статистика и пауза не применяются.`);
+            const isUserAbort = error?.name === 'AbortError' || /\baborted\b/i.test(error?.message || '');
+            if (!isUserAbort) {
+                Logger.warn(`[KeyManager] Сетевой сбой / перегрузка сервера на ключе "${key.name}" — статистика и пауза не применяются.`);
+            }
             return;
         }
 

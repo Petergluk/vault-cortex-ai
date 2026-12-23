@@ -58,7 +58,10 @@ export function shouldSkipSystemPath(filePath: string, excludeFolders: string[] 
     if (normalized === '_VCAI_Debug_Logs' || normalized.startsWith('_VCAI_Debug_Logs/')) {
         return true;
     }
-    return excludeFolders.some((folder: string) => folder && normalized.startsWith(folder));
+    return excludeFolders.some((folder: string) => {
+        const clean = (folder || '').trim().replace(/^\/+|\/+$/g, '');
+        return Boolean(clean) && (normalized === clean || normalized.startsWith(clean + '/'));
+    });
 }
 
 export function sanitizeSynthesizerPrompt(template: string): string {

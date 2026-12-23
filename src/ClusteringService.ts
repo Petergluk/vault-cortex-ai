@@ -146,7 +146,7 @@ export class ClusteringService {
 
         const runNamingBatch = async (batch: ClusterNamerPayload[], label: string, maxRetries: number): Promise<ClusterNameItem[]> => {
             const payloadYaml = stringifyYaml(batch);
-            const prompt = template.replace(/{CLUSTERS_PAYLOAD}/g, payloadYaml);
+            const prompt = template.replace(/{CLUSTERS_PAYLOAD}/g, () => payloadYaml);
             const allowedIds = new Set(batch.map(item => item.id));
             const result = await this.engine.callGeminiAPI(
                 prompt,
@@ -215,6 +215,7 @@ export class ClusteringService {
                         }
                     }
                     if (subFailed > 0) failedChunks++;
+                    if (options?.abortSignal?.aborted) break;
                 } else {
                     failedChunks++;
                     const errMsg = (error as Error)?.message || String(error);

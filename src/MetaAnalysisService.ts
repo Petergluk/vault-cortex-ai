@@ -155,7 +155,7 @@ export class MetaAnalysisService {
                 const primaryMsg = (primaryError as Error)?.message || String(primaryError);
                 const shouldChunkFallback =
                     rawTermsList.length > 80 &&
-                    /лимита токенов|failed to fetch|503|unavailable|timeout|abort/i.test(primaryMsg);
+                    /лимита токенов|failed to fetch|\b(500|502|503|504)\b|unavailable|overloaded|high demand|deadline|timeout|abort|пустой или некорректный результат/i.test(primaryMsg);
                 if (!shouldChunkFallback) {
                     throw primaryError;
                 }
