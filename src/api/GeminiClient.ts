@@ -76,7 +76,22 @@ export class GeminiClient {
                 }
                 externalSignal.addEventListener('abort', onExternalAbort, { once: true });
             }
-            const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+            let timedOut = false;
+            let timeoutId: ReturnType<typeof setTimeout> | null = null;
+            const clearIdleTimeout = () => {
+                if (timeoutId !== null) {
+                    clearTimeout(timeoutId);
+                    timeoutId = null;
+                }
+            };
+            const resetIdleTimeout = () => {
+                clearIdleTimeout();
+                timeoutId = setTimeout(() => {
+                    timedOut = true;
+                    controller.abort();
+                }, timeoutMs);
+            };
+            resetIdleTimeout();
 
             try {
                 const ai = new GoogleGenAI({ apiKey: apiKeyEntry.key, dangerouslyAllowBrowser: true });
@@ -89,28 +104,58 @@ export class GeminiClient {
                     ...(systemInstruction ? { systemInstruction } : {}),
                 };
 
-                const response = await ai.models.generateContent({ model: modelName, contents: [{ role: "user", parts: [{ text: prompt }] }], config: finalConfig });
+                const stream = await ai.models.generateContentStream({
+                    model: modelName,
+                    contents: [{ role: "user", parts: [{ text: prompt }] }],
+                    config: finalConfig
+                });
 
-                clearTimeout(timeoutId);
+                let responseText = "";
+                let blockReason: string | undefined;
+                let finishReason: string | undefined;
 
-                const responseText = response.text || "";
+                for await (const chunk of stream) {
+                    if (externalSignal?.aborted) break;
+                    resetIdleTimeout();
+                    if (chunk.promptFeedback?.blockReason) {
+                        blockReason = chunk.promptFeedback.blockReason;
+                    }
+                    const chunkFinish = chunk.candidates?.[0]?.finishReason;
+                    if (chunkFinish) {
+                        finishReason = chunkFinish;
+                    }
+                    const chunkText = chunk.text;
+                    if (chunkText) {
+                        responseText += chunkText;
+                    }
+                }
+
+                clearIdleTimeout();
+
+                if (externalSignal?.aborted) {
+                    const abortErr = new Error('Операция прервана пользователем.');
+                    abortErr.name = 'AbortError';
+                    throw abortErr;
+                }
 
                 if (this.settings.debugModeEnabled && logFilePath) { await this._appendToLogFile(logFilePath, responseText); }
-                if (response.promptFeedback?.blockReason) throw new Error(`AI request blocked: ${response.promptFeedback.blockReason}`);
-                if (response.candidates?.[0]?.finishReason === 'MAX_TOKENS') throw new Error("Ответ от AI был обрезан из лимита токенов.");
+                if (blockReason) throw new Error(`AI request blocked: ${blockReason}`);
+                if (finishReason === 'MAX_TOKENS') throw new Error("Ответ от AI был обрезан из лимита токенов.");
                 if (!responseText) throw new Error("Некорректный или пустой ответ от Gemini API.");
 
                 await this.keyManager.reportSuccess(apiKeyEntry.id);
                 return { responseText, logFilePath };
 
             } catch (error) {
-                clearTimeout(timeoutId);
+                clearIdleTimeout();
                 if (externalSignal?.aborted) {
                     const abortErr = new Error('Операция прервана пользователем.');
                     abortErr.name = 'AbortError';
                     throw abortErr;
                 }
-                const err = error instanceof Error ? error : new Error(String(error));
+                const err = timedOut
+                    ? new Error(`Таймаут ожидания ответа от Gemini API (${Math.round(timeoutMs / 1000)}с без данных).`)
+                    : (error instanceof Error ? error : new Error(String(error)));
                 const errorMessage = err.message || String(error);
 
                 const isNonRetriable =

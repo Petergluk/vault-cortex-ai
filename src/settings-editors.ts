@@ -353,21 +353,25 @@ function renderDictionaryTable(tab: VaultCortexSettingTab, container: HTMLElemen
 function renderTagsMergeTable(tab: VaultCortexSettingTab, container: HTMLElement) {
     const tagsContainer = container.createDiv();
 
-    const topControls = tagsContainer.createDiv({ cls: 'taxonomy-manager-footer' });
-    topControls.style.marginBottom = '15px';
+    const topControls = tagsContainer.createDiv({ cls: 'taxonomy-manager-footer vcai-tags-top-controls' });
 
-    new Setting(topControls)
+    const currentChunkSize = tab.plugin.settings.tagMergeChunkSize ?? 2000;
+    let valueBadgeEl: HTMLElement | null = null;
+
+    const tagAiSetting = new Setting(topControls)
         .setName('Управление тегами (AI-Склейка)')
-        .setDesc('Размер пачки тегов для AI: Чем больше тегов отправляется за 1 раз, тем точнее поиск кросс-языковых дублей и опечаток.')
-        .addSlider(slider => slider
-            .setLimits(100, 15000, 100)
-            .setValue(tab.plugin.settings.tagMergeChunkSize ?? 2000)
-            .setDynamicTooltip()
-            .onChange(async (value) => {
-                tab.plugin.settings.tagMergeChunkSize = value;
-                await tab.plugin.saveSettings();
-            })
-        )
+        .setDesc('Размер пачки тегов для AI: чем больше тегов отправляется за 1 раз, тем точнее поиск кросс-языковых дублей и опечаток.')
+        .addSlider(slider => {
+            slider
+                .setLimits(100, 15000, 100)
+                .setValue(currentChunkSize)
+                .setDynamicTooltip()
+                .onChange(async (value) => {
+                    if (valueBadgeEl) valueBadgeEl.setText(`${value} тегов`);
+                    tab.plugin.settings.tagMergeChunkSize = value;
+                    await tab.plugin.saveSettings();
+                });
+        })
         .addButton(btn => btn.setButtonText('Найти дубликаты тегов')
             .setCta()
             .onClick(async () => {
@@ -376,12 +380,13 @@ function renderTagsMergeTable(tab: VaultCortexSettingTab, container: HTMLElement
                     tab.display();
                 }).open();
             })
-        )
-        .addButton(btn => btn.setButtonText('⬇️ В самый низ')
-            .onClick(() => {
-                tagsContainer.scrollIntoView({ behavior: 'smooth', block: 'end' });
-            })
         );
+    tagAiSetting.settingEl.addClass('vcai-setting-stacked');
+    const sliderEl = tagAiSetting.controlEl.querySelector('.slider');
+    if (sliderEl && sliderEl.parentElement) {
+        valueBadgeEl = tagAiSetting.controlEl.createSpan({ cls: 'vcai-slider-value', text: `${currentChunkSize} тегов` });
+        sliderEl.insertAdjacentElement('afterend', valueBadgeEl);
+    }
 
     const titleWrap = tagsContainer.createDiv({ cls: 'vcai-flex-row', text: '' });
     titleWrap.style.display = 'flex';
@@ -408,6 +413,14 @@ function renderTagsMergeTable(tab: VaultCortexSettingTab, container: HTMLElement
 
     const tbody = table.createTBody();
     const discovered = tab.discoveredTerms.get('tags') || new Map<string, number>();
+
+    if (discovered.size === 0) {
+        const emptyRow = tbody.createEl('tr', { cls: 'vcai-empty-row' });
+        const emptyCell = emptyRow.createEl('td', {
+            text: 'Список тегов пока не загружен — нажмите «Обновить список тегов» ниже.',
+        });
+        emptyCell.colSpan = 3;
+    }
 
     Array.from(discovered.entries()).sort((a, b) => a[0].localeCompare(b[0])).forEach(([term, count]) => {
         const row = tbody.createEl('tr', { cls: 'discovered-tag' });
@@ -496,7 +509,7 @@ function renderTagsMergeTable(tab: VaultCortexSettingTab, container: HTMLElement
             .addButton(btn => btn.setButtonText('Удалить одиночные теги')
                 .setWarning()
                 .onClick(async () => {
-                    if (await UXDialogs.confirm(tab.app, 'Массовое удаление тегов', `Найдено ${singleUseTags.length} тегов, которые встречаются всего в 1 файле.\\n\\nУверены, что хотите удалить их все из хранилища безвозвратно? Это действие обновит ${singleUseTags.length} файлов.`, true)) {
+                    if (await UXDialogs.confirm(tab.app, 'Массовое удаление тегов', `Найдено ${singleUseTags.length} тегов, которые встречаются всего в 1 файле.\n\nУверены, что хотите удалить их все из хранилища безвозвратно? Это действие обновит ${singleUseTags.length} файлов.`, true)) {
                         await tab.plugin.services.batchDeleteTaxonomyTerms('tags', singleUseTags);
                         singleUseTags.forEach(term => tab.discoveredTerms.get('tags')?.delete(term));
                         renderTaxonomyTable(tab, container);
