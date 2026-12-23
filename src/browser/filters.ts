@@ -8,6 +8,7 @@ export interface LowValueFilterCriteria {
 
 export interface FilterableNote {
     size: number;
+    bodyLength?: number;
     content?: string;
     path?: string;
     metadata?: {
@@ -29,8 +30,33 @@ export function stripFrontmatter(content: string): string {
     return (content || '').replace(FRONTMATTER_RE, '').trim();
 }
 
+export const PREVIEW_TRUNCATION_LIMIT = 1000;
+
 export function getBodyCharCount(content?: string | null): number {
     return stripFrontmatter(content || '').length;
+}
+
+/**
+ * Returns full body character length excluding YAML frontmatter:
+ * - Uses indexed bodyLength when present (exact even for 30,000+ char notes).
+ * - Otherwise uses stripped preview content if it is below the 1,000-char preview cap.
+ * - Falls back to file.size for older cached long notes before re-indexing.
+ */
+export function getEffectiveBodyLength(file: FilterableNote): number {
+    if (typeof file.bodyLength === 'number' && Number.isFinite(file.bodyLength) && file.bodyLength >= 0) {
+        return file.bodyLength;
+    }
+    if (typeof file.content === 'string') {
+        const previewLen = getBodyCharCount(file.content);
+        if (previewLen < PREVIEW_TRUNCATION_LIMIT - 5) {
+            return previewLen;
+        }
+    }
+    return file.size || 0;
+}
+
+export function formatCharCount(value: number): string {
+    return Math.round(value).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 }
 
 export function hasMojibake(text: string): boolean {
@@ -65,10 +91,7 @@ export function matchesLowValueFilters(file: FilterableNote, criteria: LowValueF
     const qualityScore = file.metadata?.quality_score;
 
     if (criteria.maxSize !== null && Number.isFinite(criteria.maxSize)) {
-        const bodyLength = typeof file.content === 'string'
-            ? getBodyCharCount(file.content)
-            : file.size;
-        if (bodyLength > criteria.maxSize) return false;
+        if (getEffectiveBodyLength(file) > criteria.maxSize) return false;
     }
 
     if (criteria.maxQuality !== null && Number.isFinite(criteria.maxQuality)) {

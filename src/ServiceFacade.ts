@@ -23,7 +23,9 @@ import VaultCortex from './main';
 import { ClusteringService, ClusterNamerPayload } from './ClusteringService';
 import { computeCentroid, isFallbackClusterName, mergeClusterNames, selectRepresentativeSummaries } from './utils/clusterNaming';
 import { UXDialogs } from './utils/UXDialogs';
-import { planEmojiFilenameCleanup } from './utils/filenameCleaner';
+import { cleanFilenameStem, planEmojiFilenameCleanup } from './utils/filenameCleaner';
+import { buildMetaAnalysisConfig } from './utils/promptHelpers';
+import { buildMetadataTitlePrompt, chunkArray, parseTitleBatchResponse, resolveUniqueTitlePath, TitleBatchInput } from './utils/titleHelpers';
 
 export class ServiceFacade {
     private app: App;
@@ -668,6 +670,158 @@ export class ServiceFacade {
         new Notice(`Очистка имён завершена: переименовано ${renamed}${failed > 0 ? `, ошибок ${failed}` : ''}.`);
         if (renamed > 0) {
             await this.indexer.reindexVault(true, dashboard || undefined);
+        }
+    }
+
+    public async generateTitlesFromMetadata(folder?: TFolder, scopeAll: boolean = false): Promise<void> {
+        const targetFiles = scopeAll
+            ? this.app.vault.getMarkdownFiles().filter(f =>
+                !(this.settings.excludeFolders || []).some(ex => ex && (f.path === ex || f.path.startsWith(ex + '/')))
+            )
+            : this.getFilesFromFolder(folder ?? this.app.workspace.getActiveFile()?.parent ?? this.app.vault.getRoot());
+
+        if (targetFiles.length === 0) {
+            new Notice('В выбранной области нет заметок для генерации заголовков.');
+            return;
+        }
+
+        const candidates: Array<{ file: TFile; input: TitleBatchInput }> = [];
+        let skippedAlreadyTitled = 0;
+        let skippedNoMetadata = 0;
+
+        for (let i = 0; i < targetFiles.length; i++) {
+            const file = targetFiles[i];
+            const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+            if (fm?.original_title) {
+                skippedAlreadyTitled++;
+                continue;
+            }
+            const summary = typeof fm?.summary === 'string' ? fm.summary.trim() : '';
+            const tags = this.indexer.normalizeTags(fm?.tags) || [];
+            if (!summary && tags.length === 0) {
+                skippedNoMetadata++;
+                continue;
+            }
+            candidates.push({
+                file,
+                input: {
+                    file_id: `f${i + 1}`,
+                    current_title: file.basename,
+                    summary,
+                    tags,
+                    content_type: typeof fm?.content_type === 'string' ? fm.content_type : '',
+                    project: typeof fm?.project === 'string' ? fm.project : '',
+                },
+            });
+        }
+
+        if (candidates.length === 0) {
+            new Notice(`Подходящих заметок не найдено (уже переименованы: ${skippedAlreadyTitled}, без summary/tags: ${skippedNoMetadata}).`, 8000);
+            return;
+        }
+
+        const CHUNK_SIZE = 20;
+        const chunks = chunkArray(candidates, CHUNK_SIZE);
+        const scopeLabel = scopeAll ? 'во всём хранилище' : `в папке «${(folder ?? this.app.workspace.getActiveFile()?.parent ?? this.app.vault.getRoot()).path}»`;
+        const confirmed = await UXDialogs.confirm(
+            this.app,
+            'AI-Заголовки по метаданным',
+            `Будет обработано ${candidates.length} заметок ${scopeLabel} (${chunks.length} пакет(ов) по ${CHUNK_SIZE}, без отправки полных текстов). Старые имена сохранятся в original_title, ссылки Obsidian обновит сам.\n\nПропущено: уже с original_title — ${skippedAlreadyTitled}, без summary/tags — ${skippedNoMetadata}.`,
+            false,
+            'Запустить'
+        );
+        if (!confirmed) return;
+
+        const dashboard = await this.plugin.openDashboard();
+        if (!dashboard) return;
+        dashboard.clear();
+        dashboard.setTitle('AI-Заголовки (по метаданным)');
+        dashboard.updateProgress(0, candidates.length);
+
+        const abortController = new AbortController();
+        dashboard.setAbortHandler(() => abortController.abort());
+        dashboard.setProcessing(true);
+
+        const existingLower = new Set(
+            this.app.vault.getMarkdownFiles().map(f => f.path.normalize('NFC').toLowerCase())
+        );
+        const modelToUse = this.settings.modelRoles.enrichment;
+        const config = buildMetaAnalysisConfig(this.settings.enrichmentGenerationConfig, 8192);
+
+        let renamed = 0;
+        let failed = 0;
+        let processed = 0;
+        const indexRenames: Array<{ oldPath: string; newPath: string }> = [];
+
+        try {
+            for (let c = 0; c < chunks.length; c++) {
+                if (abortController.signal.aborted) {
+                    dashboard.addLogMessage('⏹ Прервано пользователем. Уже переименованные заметки сохранены.');
+                    break;
+                }
+                const chunk = chunks[c];
+                const allowedIds = new Set(chunk.map(item => item.input.file_id));
+                const byId = new Map(chunk.map(item => [item.input.file_id, item]));
+                const prompt = buildMetadataTitlePrompt(chunk.map(item => item.input));
+
+                dashboard.addLogMessage(`Пакет ${c + 1}/${chunks.length} (${chunk.length} заметок, модель: ${modelToUse})...`);
+                try {
+                    const { responseText } = await this.engine.callGeminiAPI(
+                        prompt,
+                        modelToUse,
+                        chunk.map(item => item.file.path),
+                        'metadata_title_generator',
+                        config,
+                        45000,
+                        {
+                            maxRetries: 3,
+                            baseDelayMs: 3000,
+                            responseMimeType: 'application/json',
+                            abortSignal: abortController.signal,
+                        }
+                    );
+                    const results = parseTitleBatchResponse(responseText, allowedIds);
+                    for (const res of results) {
+                        if (abortController.signal.aborted) break;
+                        const entry = byId.get(res.file_id);
+                        if (!entry) continue;
+                        const oldPath = entry.file.path;
+                        const nextPath = resolveUniqueTitlePath(oldPath, res.suggested_title, existingLower, cleanFilenameStem);
+                        if (!nextPath) continue;
+                        try {
+                            await this.app.fileManager.processFrontMatter(entry.file, fm => {
+                                if (!fm.original_title) fm.original_title = entry.file.basename;
+                            });
+                            await this.app.fileManager.renameFile(entry.file, nextPath);
+                            existingLower.delete(oldPath.normalize('NFC').toLowerCase());
+                            existingLower.add(nextPath.normalize('NFC').toLowerCase());
+                            indexRenames.push({ oldPath, newPath: nextPath });
+                            renamed++;
+                        } catch (err) {
+                            failed++;
+                            Logger.warn(`[TitleGenMeta] Rename failed for ${oldPath} -> ${nextPath}:`, err);
+                        }
+                    }
+                } catch (err) {
+                    if (abortController.signal.aborted || (err as Error)?.name === 'AbortError') {
+                        dashboard.addLogMessage('⏹ Прервано пользователем. Уже переименованные заметки сохранены.');
+                        break;
+                    }
+                    failed += chunk.length;
+                    dashboard.addLogMessage(`❌ Ошибка пакета ${c + 1}: ${(err as Error)?.message || String(err)}`, true);
+                }
+
+                processed += chunk.length;
+                dashboard.updateProgress(processed, candidates.length);
+            }
+
+            if (indexRenames.length > 0) {
+                await this.indexer.renameFilesInIndex(indexRenames);
+            }
+            dashboard.addLogMessage(`Готово. Переименовано: ${renamed}, ошибок: ${failed}.`);
+            new Notice(`AI-Заголовки: переименовано ${renamed}${failed > 0 ? `, ошибок ${failed}` : ''}.`, 8000);
+        } finally {
+            dashboard.setProcessing(false);
         }
     }
 }

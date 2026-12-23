@@ -38,6 +38,11 @@ export function registerIntegrationEvents(plugin: VaultCortex) {
                         .setIcon('sparkles')
                         .onClick(() => plugin.services.runAnalysisInFolder(file));
                 });
+                menu.addItem((item) => {
+                    item.setTitle('AI-Заголовки: По метаданным')
+                        .setIcon('type')
+                        .onClick(() => plugin.services.generateTitlesFromMetadata(file, false));
+                });
             }
         })
     );

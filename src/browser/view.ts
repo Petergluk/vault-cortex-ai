@@ -146,6 +146,7 @@ export class VisualNoteBrowser extends ItemView {
     }
 
     onClose() {
+        this.renderer?.cleanupObservers();
         this.events.off(VaultCortex.EVENT_INDEX_UPDATED, this.handleIndexUpdate);
     }
 
@@ -351,10 +352,32 @@ export class VisualNoteBrowser extends ItemView {
                 }
             }
             this.renderer.renderPagination(this.stateManager.filteredFiles.length > endIndex, () => {
-                this.stateManager.currentPage++;
-                this.renderVisibleFiles();
+                this.loadNextPage();
             });
         }
+    }
+
+    private loadNextPage() {
+        if (this.stateManager.state.viewMode === 'clusters') return;
+        const notesPerPage = this.settings.browserNotesPerPage;
+        const prevEnd = this.stateManager.currentPage * notesPerPage;
+        const total = this.stateManager.filteredFiles.length;
+        if (prevEnd >= total) {
+            this.renderer.renderPagination(false, () => { });
+            return;
+        }
+        this.stateManager.currentPage++;
+        const nextEnd = this.stateManager.currentPage * notesPerPage;
+        const nextSlice = this.stateManager.filteredFiles.slice(prevEnd, nextEnd);
+        if (this.stateManager.state.viewMode === 'grid') {
+            nextSlice.forEach(file => this.renderCard(file));
+        } else {
+            nextSlice.forEach(file => this.renderFeedItem(file));
+        }
+        this.updateExpandAllButtonLabel();
+        this.renderer.renderPagination(total > nextEnd, () => {
+            this.loadNextPage();
+        });
     }
 
     private async handleRenameClusters(onlyUnnamed: boolean) {

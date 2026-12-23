@@ -43,6 +43,7 @@ export interface IndexedFile {
     path: string;
     contentHash: string;
     size: number;
+    bodyLength?: number;
     modified: Date;
     created: Date;
     metadata?: FileMetadata;
@@ -177,9 +178,11 @@ export class VaultIndexer {
             if (yamlMatch) {
                 previewContent = content.substring(yamlMatch[0].length);
             }
-            previewContent = previewContent.trim().slice(0, 1000);
+            const fullBody = previewContent.trim();
+            const bodyLength = fullBody.length;
+            previewContent = fullBody.slice(0, 1000);
 
-            return { path: file.path, contentHash, size: content.length, modified: new Date(file.stat.mtime), created: new Date(file.stat.ctime), metadata, content: previewContent };
+            return { path: file.path, contentHash, size: content.length, bodyLength, modified: new Date(file.stat.mtime), created: new Date(file.stat.ctime), metadata, content: previewContent };
         } catch (e) {
             const err = e as Error & { code?: string };
             if (err.name === 'YAMLParseError') { Logger.warn(`[Indexer] Пропущен файл с некорректным YAML: ${file.path}. Ошибка: ${err.message}`); return null; }

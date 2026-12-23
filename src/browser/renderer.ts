@@ -16,6 +16,7 @@ import { IndexedFile } from '../indexer';
 import { BrowserState, SmartFilterOptions, ViewMode, SortField, LowValuePreset } from './types';
 import { DictionaryItem } from '../defaults';
 import { ClusterGroup } from './state';
+import { formatCharCount } from './filters';
 
 /**
  * @class BrowserRenderer
@@ -26,6 +27,7 @@ export class BrowserRenderer {
     private grid: HTMLElement;
     private stats: HTMLElement;
     private bulkActions: HTMLElement;
+    private loadMoreObserver: IntersectionObserver | null = null;
 
     constructor(container: HTMLElement) {
         this.container = container;
@@ -161,7 +163,14 @@ export class BrowserRenderer {
             { label: '≤ 300 симв.', value: 300 },
             { label: '≤ 500 симв.', value: 500 },
             { label: '≤ 750 симв.', value: 750 },
-            { label: '≤ 1000 симв.', value: 1000 },
+            { label: '≤ 1 000 симв.', value: 1000 },
+            { label: '≤ 2 000 симв.', value: 2000 },
+            { label: '≤ 3 000 симв.', value: 3000 },
+            { label: '≤ 4 000 симв.', value: 4000 },
+            { label: '≤ 5 000 симв.', value: 5000 },
+            { label: '≤ 10 000 симв.', value: 10000 },
+            { label: '≤ 20 000 симв.', value: 20000 },
+            { label: '≤ 30 000 симв.', value: 30000 },
         ];
         options.forEach(opt => {
             menu.addItem(item => {
@@ -325,7 +334,7 @@ export class BrowserRenderer {
             divider.setAttr('aria-hidden', 'true');
 
             const sizeLabel = state.maxSize !== null
-                ? `Текст: ≤ ${state.maxSize} симв. (без YAML)`
+                ? `Текст: ≤ ${formatCharCount(state.maxSize)} симв. (без YAML)`
                 : 'Длина основного текста (без YAML-шапки)';
             this.createIconButton(
                 rightGroup,
@@ -703,16 +712,42 @@ export class BrowserRenderer {
         buttonGroup.createEl('button', { text: '❌ Отклонить', cls: 'mod-warning' }).onClickEvent(async (e) => { e.stopPropagation(); onReject(); });
     }
 
+    public cleanupObservers() {
+        if (this.loadMoreObserver) {
+            this.loadMoreObserver.disconnect();
+            this.loadMoreObserver = null;
+        }
+    }
+
     public renderPagination(hasMore: boolean, onLoadMore: () => void) {
+        this.cleanupObservers();
         const existingButton = this.grid.querySelector('.vnb-load-more');
         if (existingButton) existingButton.remove();
 
         if (hasMore) {
-            const button = this.grid.createEl('button', { text: 'Загрузить еще...', cls: 'vnb-load-more' });
+            const button = this.grid.createEl('button', { text: 'Загрузить ещё…', cls: 'vnb-load-more' });
             button.onClickEvent(onLoadMore);
+            if (typeof IntersectionObserver !== 'undefined') {
+                let triggered = false;
+                this.loadMoreObserver = new IntersectionObserver(
+                    (entries) => {
+                        if (triggered) return;
+                        if (entries.some(entry => entry.isIntersecting)) {
+                            triggered = true;
+                            this.cleanupObservers();
+                            onLoadMore();
+                        }
+                    },
+                    { root: this.grid, rootMargin: '320px 0px' }
+                );
+                this.loadMoreObserver.observe(button);
+            }
         }
     }
-    
-    public clearGrid() { this.grid.empty(); }
+
+    public clearGrid() {
+        this.cleanupObservers();
+        this.grid.empty();
+    }
     public setEmptyMessage(message: string) { this.grid.setText(message); }
 }
