@@ -575,6 +575,13 @@ export function renderRubricatorView(tab: VaultCortexSettingTab, containerEl: HT
 
     const footer = containerEl.createDiv('vait-rubricator-footer');
     new Setting(footer)
+        .setName('Предложить структуру по метаданным (AI)')
+        .setDesc('Отправляет компактные метаданные всех заметок одним потоковым запросом и показывает дерево-предложение до сохранения.')
+        .addButton(btn => btn.setButtonText('Сгенерировать структуру').setCta().onClick(async () => {
+            await tab.plugin.services.generateRubricatorFromMetadata(() => tab.display());
+        }));
+
+    new Setting(footer)
         .setName('Импорт Рубрикатора')
         .setDesc('Заменить текущую структуру на эталонную из файла data/rubricator.yaml.')
         .addButton(btn => btn.setButtonText('Импортировать').onClick(async () => {
@@ -582,11 +589,19 @@ export function renderRubricatorView(tab: VaultCortexSettingTab, containerEl: HT
             if (!await tab.app.vault.adapter.exists(path)) { new Notice(`Файл не найден: ${path}.`); return; }
             try {
                 const content = await tab.app.vault.adapter.read(path);
-                tab.plugin.settings.rubricator = parseYaml(content);
+                const parsed = parseYaml(content);
+                if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.structure)) {
+                    throw new Error('Ожидается YAML-объект с массивом structure.');
+                }
+                tab.plugin.settings.rubricator = parsed;
                 await tab.plugin.saveSettings();
-                new Notice(`Структура "${tab.plugin.settings.rubricator.name}" импортирована!`);
+                new Notice(`Структура "${parsed.name || 'Без имени'}" импортирована!`);
                 tab.display();
-            } catch (e) { new Notice('Ошибка парсинга rubricator.yaml.'); Logger.error(e); }
+            } catch (e) {
+                const msg = (e as Error)?.message || String(e);
+                new Notice(`Ошибка импорта rubricator.yaml: ${msg}`, 8000);
+                Logger.error('Ошибка импорта rubricator.yaml:', e);
+            }
         }));
 
     new Setting(footer)

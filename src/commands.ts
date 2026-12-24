@@ -34,6 +34,11 @@ export function registerPluginCommands(plugin: VaultCortex) {
         callback: () => plugin.services.generateTitlesFromMetadata(undefined, true)
     });
     plugin.addCommand({
+        id: 'generate-rubricator-from-metadata',
+        name: 'AI-Рубрикатор: Предложить структуру папок по метаданным',
+        callback: () => plugin.services.generateRubricatorFromMetadata()
+    });
+    plugin.addCommand({
         id: 'clean-emoji-filenames',
         name: 'Обслуживание: Очистить имена файлов от эмодзи и битых символов',
         callback: () => plugin.services.cleanFilenamesInVault()

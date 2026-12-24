@@ -12,7 +12,7 @@
  */
 
 import { Logger } from './utils/logger';
-import { App, TFile, TFolder, Notice } from 'obsidian';
+import { App, Modal, TFile, TFolder, Notice } from 'obsidian';
 import { VaultCortexSettings } from './settings';
 import { VaultIndexer, IndexedFile } from './indexer';
 import { AIEnrichmentEngine } from './engine';
@@ -26,6 +26,7 @@ import { UXDialogs } from './utils/UXDialogs';
 import { cleanFilenameStem, planEmojiFilenameCleanup } from './utils/filenameCleaner';
 import { buildMetaAnalysisConfig } from './utils/promptHelpers';
 import { buildMetadataTitlePrompt, chunkArray, parseTitleBatchResponse, resolveUniqueTitlePath, TitleBatchInput } from './utils/titleHelpers';
+import { buildRubricatorMetadataPrompt, formatRubricatorTreeMarkdown, parseRubricatorProposal, renderRubricatorTreeLines, RubricatorFileInput, RubricatorProposal } from './utils/rubricatorHelpers';
 
 export class ServiceFacade {
     private app: App;
@@ -839,5 +840,198 @@ export class ServiceFacade {
         } finally {
             dashboard.setProcessing(false);
         }
+    }
+
+    public async generateRubricatorFromMetadata(onApplied?: () => void): Promise<void> {
+        const allIndexed = await this.indexer.getAllIndexedFiles();
+        const inputs: RubricatorFileInput[] = allIndexed
+            .filter(f => !f.path.startsWith('_VCAI_Debug_Logs/'))
+            .filter(f => Boolean(
+                f.metadata?.summary?.trim()
+                || f.metadata?.content_type?.trim()
+                || f.metadata?.project?.trim()
+                || (Array.isArray(f.metadata?.tags) && f.metadata.tags.length > 0)
+            ))
+            .map(f => ({
+                path: f.path,
+                summary: f.metadata?.summary,
+                tags: this.indexer.normalizeTags(f.metadata?.tags),
+                content_type: f.metadata?.content_type,
+                status: f.metadata?.status,
+                project: f.metadata?.project,
+                quality_score: f.metadata?.quality_score,
+            }));
+
+        if (inputs.length === 0) {
+            new Notice('Нет заметок с метаданными. Сначала запустите индексацию или AI-анализ.');
+            return;
+        }
+
+        const built = buildRubricatorMetadataPrompt(inputs);
+        const approxK = Math.round(built.approxTokens / 1000);
+        const confirmed = await UXDialogs.confirm(
+            this.app,
+            'AI-Рубрикатор по метаданным',
+            `Будет отправлен 1 запрос со сводкой и компактными метаданными ${built.includedCount} из ${built.totalCount} заметок (~${approxK} тыс. токенов).
+
+Текущий рубрикатор и файлы на диске не изменятся без вашего подтверждения.`,
+            false
+        );
+        if (!confirmed) return;
+
+        const dashboard = await this.plugin.activateDashboardView();
+        const abortController = new AbortController();
+        dashboard.setAbortHandler(() => abortController.abort());
+        dashboard.setProcessing(true);
+        dashboard.setTitle('AI-Рубрикатор: анализ архива');
+        dashboard.updateProgress(0, 1);
+        dashboard.addLogMessage(`Отправляю метаданные ${built.includedCount} из ${built.totalCount} заметок (~${approxK} тыс. токенов)...`);
+
+        try {
+            const genConfig = buildMetaAnalysisConfig(this.settings.synthesisGenerationConfig, 16384);
+            const { responseText } = await this.engine.callGeminiAPI(
+                built.prompt,
+                this.settings.modelRoles.synthesis || this.settings.modelRoles.enrichment,
+                [],
+                'rubricator_genesis',
+                genConfig,
+                120000,
+                {
+                    maxRetries: 2,
+                    abortSignal: abortController.signal,
+                    responseMimeType: 'application/json',
+                    onRetry: (attempt, maxRetries, delayMs, err) => {
+                        dashboard.addLogMessage(`⚠️ Повтор ${attempt}/${maxRetries} через ${Math.round(delayMs / 1000)}с: ${err.message}`);
+                    },
+                }
+            );
+
+            const proposal = parseRubricatorProposal(responseText);
+            if (!proposal) {
+                dashboard.addLogMessage('❌ Не удалось разобрать JSON со структурой папок.', true);
+                new Notice('Не удалось разобрать ответ AI со структурой папок.');
+                return;
+            }
+
+            dashboard.updateProgress(1, 1);
+            dashboard.addLogMessage(`✅ Получен вариант «${proposal.name}» (${proposal.structure.length} разделов верхнего уровня).`);
+
+            const meta = {
+                includedCount: built.includedCount,
+                totalCount: built.totalCount,
+                approxTokens: built.approxTokens,
+            };
+
+            new RubricatorProposalModal(
+                this.app,
+                proposal,
+                meta,
+                async () => {
+                    this.settings.rubricator = proposal;
+                    await this.plugin.saveSettings();
+                    new Notice(`Структура «${proposal.name}» применена в Рубрикатор!`);
+                    onApplied?.();
+                },
+                async () => {
+                    const folder = 'Аудит';
+                    if (!await this.app.vault.adapter.exists(folder)) {
+                        await this.app.vault.createFolder(folder);
+                    }
+                    const dateStr = new Date().toISOString().slice(0, 10);
+                    let reportPath = `${folder}/Вариант структуры папок ${dateStr}.md`;
+                    let suffix = 2;
+                    while (await this.app.vault.adapter.exists(reportPath)) {
+                        reportPath = `${folder}/Вариант структуры папок ${dateStr} (${suffix}).md`;
+                        suffix++;
+                    }
+                    const md = formatRubricatorTreeMarkdown(proposal, meta);
+                    const file = await this.app.vault.create(reportPath, md);
+                    await this.app.workspace.getLeaf().openFile(file);
+                    new Notice(`Отчёт сохранён: ${reportPath}`);
+                }
+            ).open();
+        } catch (err) {
+            if (abortController.signal.aborted) {
+                dashboard.addLogMessage('⏹ Генерация структуры прервана пользователем.');
+            } else {
+                const msg = (err as Error)?.message || String(err);
+                dashboard.addLogMessage(`❌ Ошибка генерации структуры: ${msg}`, true);
+                new Notice(`Ошибка генерации структуры: ${msg}`, 8000);
+            }
+        } finally {
+            dashboard.setAbortHandler(null);
+            dashboard.setProcessing(false);
+        }
+    }
+}
+
+class RubricatorProposalModal extends Modal {
+    private proposal: RubricatorProposal;
+    private meta: { includedCount: number; totalCount: number; approxTokens: number };
+    private onApply: () => Promise<void>;
+    private onSaveReport: () => Promise<void>;
+
+    constructor(
+        app: App,
+        proposal: RubricatorProposal,
+        meta: { includedCount: number; totalCount: number; approxTokens: number },
+        onApply: () => Promise<void>,
+        onSaveReport: () => Promise<void>
+    ) {
+        super(app);
+        this.proposal = proposal;
+        this.meta = meta;
+        this.onApply = onApply;
+        this.onSaveReport = onSaveReport;
+    }
+
+    onOpen() {
+        const { contentEl } = this;
+        contentEl.empty();
+        contentEl.addClass('vcai-rubricator-proposal-modal');
+
+        contentEl.createEl('h2', { text: this.proposal.name });
+        contentEl.createEl('p', {
+            cls: 'vcai-rubricator-proposal-meta',
+            text: `Проанализировано: ${this.meta.includedCount} из ${this.meta.totalCount} заметок · ~${Math.round(this.meta.approxTokens / 1000)} тыс. токенов`,
+        });
+
+        if (this.proposal.description) {
+            contentEl.createEl('p', {
+                cls: 'vcai-rubricator-proposal-desc',
+                text: this.proposal.description,
+            });
+        }
+
+        const treeEl = contentEl.createDiv({ cls: 'vcai-rubricator-proposal-tree' });
+        for (const line of renderRubricatorTreeLines(this.proposal.structure)) {
+            const row = treeEl.createDiv({ cls: `vcai-rubricator-proposal-row depth-${line.depth}` });
+            row.createSpan({ text: line.folder, cls: 'vcai-rubricator-proposal-folder' });
+            if (line.description) {
+                row.createSpan({ text: ` — ${line.description}`, cls: 'vcai-rubricator-proposal-row-desc' });
+            }
+        }
+
+        const buttons = contentEl.createDiv({ cls: 'vcai-rubricator-proposal-actions' });
+        const applyBtn = buttons.createEl('button', { text: 'Применить в Рубрикатор', cls: 'mod-cta' });
+        applyBtn.onClickEvent(async () => {
+            applyBtn.disabled = true;
+            await this.onApply();
+            this.close();
+        });
+
+        const reportBtn = buttons.createEl('button', { text: 'Сохранить отчёт .md' });
+        reportBtn.onClickEvent(async () => {
+            reportBtn.disabled = true;
+            await this.onSaveReport();
+            reportBtn.disabled = false;
+        });
+
+        const cancelBtn = buttons.createEl('button', { text: 'Отмена' });
+        cancelBtn.onClickEvent(() => this.close());
+    }
+
+    onClose() {
+        this.contentEl.empty();
     }
 }

@@ -1474,3 +1474,61 @@
     padding: 16px 12px;
     font-size: var(--font-ui-small);
 }
+
+.vcai-rubricator-proposal-modal {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.vcai-rubricator-proposal-meta {
+    margin: 0;
+    font-size: var(--font-ui-small);
+    color: var(--text-muted);
+}
+
+.vcai-rubricator-proposal-desc {
+    margin: 0;
+    font-size: var(--font-ui-medium);
+    line-height: 1.5;
+}
+
+.vcai-rubricator-proposal-tree {
+    max-height: 46vh;
+    overflow-y: auto;
+    padding: 12px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--background-modifier-border);
+    background-color: var(--background-primary);
+}
+
+.vcai-rubricator-proposal-row {
+    padding: 3px 0;
+    line-height: 1.45;
+    font-size: var(--font-ui-small);
+}
+
+.vcai-rubricator-proposal-row.depth-1 {
+    padding-left: 18px;
+}
+
+.vcai-rubricator-proposal-row.depth-2 {
+    padding-left: 36px;
+}
+
+.vcai-rubricator-proposal-folder {
+    font-weight: 600;
+    color: var(--text-normal);
+}
+
+.vcai-rubricator-proposal-row-desc {
+    color: var(--text-muted);
+}
+
+.vcai-rubricator-proposal-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-end;
+    padding-top: 6px;
+}
